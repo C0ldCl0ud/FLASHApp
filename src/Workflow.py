@@ -967,7 +967,7 @@ class IdaWorkflow(WorkflowManager):
         acquired = controller.execute(lambda progress: self._acquire(params, runs, progress, managed))
         return maybe_analyze(self, acquired, settings)
 
-    def _acquire(self, params, runs, progress, managed) -> bool:
+    def _acquire(self, params, runs, progress, managed, *, targeted=None) -> bool:
         from src import flashida_folder, flashida_method
 
         folder = str(params.get('method-folder') or '').strip()
@@ -1097,10 +1097,17 @@ class IdaWorkflow(WorkflowManager):
                                                encoding='utf-8')
                     except (ValueError, OSError) as e:
                         self.logger.log(f"WARNING: {e} Run '{run_name}' gets the method as it was at the start.")
-                if run_name not in status['scheduled']:
+                if targeted is not None:
+                    from src.flashida_ms2 import verify_run
+                    verify_run(targeted, run_name, method_path)
+                    if run_name not in status['scheduled']:
+                        raise ValueError(f'Targeted run {run_name} is not in the approved sequence')
+                elif run_name not in status['scheduled']:
                     self.logger.log(f"'{name}.raw' is not in the newest sequence; starting FLASHIda anyway.")
                 log_dir = flashida.method_log_dir(method_path, exe.parent)
                 flashida.remember_log_folder(self.workflow_dir, log_dir)
+                if targeted is not None:
+                    flashida.remember_log_folder(Path(self.workflow_dir).parent / 'flashida', log_dir)
                 self.logger.log(
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
@@ -1202,3 +1209,16 @@ class TDPAnalysisWorkflow(WorkflowManager):
     def execution(self) -> bool:
         from src.flashida_tdp import execute_request
         return execute_request(self)
+
+
+class TargetedMS2Workflow(IdaWorkflow):
+    """Separate managed MS2 queue; preserve the parent MS1 record and analysis."""
+    share_cache = False
+
+    def __init__(self):
+        WorkflowManager.__init__(self, "FLASHIda targeted MS2", st.session_state["workspace"])
+        self.tool_name = "FLASHIda targeted MS2"
+
+    def execution(self) -> bool:
+        from src.flashida_ms2 import execute_targeted, REQUEST_FILE, read_json
+        return execute_targeted(self, read_json(Path(self.workflow_dir) / REQUEST_FILE))
