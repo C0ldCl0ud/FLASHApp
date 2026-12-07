@@ -105,6 +105,10 @@ def analysis_status(folder, *, running=False):
     launch = read_json(Path(folder) / "launch.json")
     if not data:
         data = launch
+    if not running and launch.get("state") == "failed":
+        data.update(state="failed", error=data.get("error") or launch.get("error"))
+    if launch.get("state") == "starting" and data.get("state") == "complete":
+        data["state"] = "running" if running else "interrupted"
     if not running and data.get("state") != "complete":
         if (Path(folder) / "cancel-requested").exists():
             data["state"] = "cancelled"
@@ -131,35 +135,37 @@ def run_analysis(workflow, record, settings, *, owner_root=None):
         raise ValueError("A successful, full managed MS1 acquisition is required")
     root = Path(owner_root or workflow.workflow_dir)
     folder = root / "analysis" / record["experiment_id"] / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8])
-    plan = deepcopy(record["plan"])
-    for row in plan["runs"]:
-        key = acquisition_id(row["file_path"])
-        actual = record["runs"][key].get("raw_path") or row["file_path"]
-        expected = record["runs"][key].get("source_fingerprint")
-        if expected and source_fingerprint(actual) != expected:
-            raise ValueError(f"Acquired source has changed since MS1 completion: {actual}")
-        row["file_path"] = linux_path(actual)
-    project = linux_path(settings["wsl-project"])
-    scientific = {k: v for k, v in settings.items() if k not in ("execution-mode", "wsl-project", "wsl-environment")}
-    job = {"experiment_id": record["experiment_id"], "source": record["source"],
-           "plan": plan, "settings": scientific, "cache_dir": project.rstrip("/") + "/.cache/data"}
     folder.mkdir(parents=True)
-    write_json(folder / "analysis-job.json", job)
-    write_json(folder / "launch.json", {"state": "starting", "experiment_id": record["experiment_id"],
-                                        "settings": settings})
+    launch = {"state": "starting", "experiment_id": record["experiment_id"], "settings": settings}
+    write_json(folder / "launch.json", launch)
     pointer = Path(workflow.workflow_dir) / "active-analysis.json"
     write_json(pointer, {"folder": str(folder), "experiment_id": record["experiment_id"]})
     try:
+        plan = deepcopy(record["plan"])
+        for row in plan["runs"]:
+            key = acquisition_id(row["file_path"])
+            actual = record["runs"][key].get("raw_path") or row["file_path"]
+            expected = record["runs"][key].get("source_fingerprint")
+            if expected and source_fingerprint(actual) != expected:
+                raise ValueError(f"Acquired source has changed since MS1 completion: {actual}")
+            row["file_path"] = linux_path(actual)
+        project = linux_path(settings["wsl-project"])
+        scientific = {k: v for k, v in settings.items() if k not in ("execution-mode", "wsl-project", "wsl-environment")}
+        job = {"experiment_id": record["experiment_id"], "source": record["source"],
+               "plan": plan, "settings": scientific, "cache_dir": project.rstrip("/") + "/.cache/data"}
+        write_json(folder / "analysis-job.json", job)
         command = command_for_analysis(settings, folder / "analysis-job.json", folder)
         workflow.logger.log(f"TDP analysis: {folder}")
         ok = workflow.executor.run_command(command)
         manifest = read_json(folder / "analysis-manifest.json")
         if not ok or manifest.get("state") != "complete" or not (folder / "inclusion_list" / "inclusion_list.tsv").is_file():
             raise RuntimeError("TDP analysis failed or did not publish its expected result. See the analysis manifest and logs.")
+        launch["state"] = "complete"
+        write_json(folder / "launch.json", launch)
         return True
     except Exception as exc:
-        write_json(folder / "launch.json", {"state": "failed", "error": str(exc),
-                                            "experiment_id": record["experiment_id"]})
+        launch.update(state="failed", error=str(exc))
+        write_json(folder / "launch.json", launch)
         workflow.logger.log(f"ERROR: {exc}")
         return False
     finally:
@@ -177,6 +183,21 @@ def maybe_analyze(workflow, acquired, settings):
     record = read_json(Path(workflow.workflow_dir) / STATE_FILE)
     if ready_for_analysis(record):
         # Save immutable acquisition identity separately from analysis settings.
+        if record["source"] == "instrument":
+            paths = [record["runs"][acquisition_id(row["file_path"])].get("raw_path") or row["file_path"]
+                     for row in record["plan"]["runs"]]
+            workflow.logger.log("Waiting for planned RAW files to stop changing before fingerprinting.")
+            previous = [source_fingerprint(p) for p in paths]
+            quiet = 0
+            deadline = time.monotonic() + 120
+            while quiet < 3 and time.monotonic() < deadline:
+                time.sleep(2)
+                current = [source_fingerprint(p) for p in paths]
+                quiet = quiet + 1 if current == previous else 0
+                previous = current
+            if quiet < 3:
+                workflow.logger.log("ERROR: RAW files did not settle. Retry analysis after the instrument closes them.")
+                return False
         for row in record["plan"]["runs"]:
             run = record["runs"][acquisition_id(row["file_path"])]
             run["source_fingerprint"] = source_fingerprint(run.get("raw_path") or row["file_path"])
