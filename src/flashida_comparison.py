@@ -22,9 +22,10 @@ DEFAULT_RT_MARGIN_SECONDS = 0.0
 DEFAULT_MAX_CHARGE = 100
 
 
-def rows(path, required):
+def rows(path, required, *, native=False):
     with Path(path).open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
+        reader = csv.DictReader(stream, delimiter="\t",
+                                quoting=csv.QUOTE_NONE if native else csv.QUOTE_MINIMAL)
         fields = reader.fieldnames or []
         if len(set(fields)) != len(fields) or not set(required) <= set(fields):
             raise ValueError(f"{path}: missing/duplicate columns (need {sorted(required)})")
@@ -123,7 +124,7 @@ class Decision:
 def simulation_decisions(path):
     result = []
     seen = set()
-    for row in rows(path, {"tracking_id", "ms_level", "disposition", "rt_seconds", "precursor_mz", "faims_cv"}):
+    for row in rows(path, {"tracking_id", "ms_level", "disposition", "rt_seconds", "precursor_mz", "faims_cv"}, native=True):
         if row["ms_level"] != "2" or row["disposition"] != "unfulfilled":
             continue
         key = row["tracking_id"]
