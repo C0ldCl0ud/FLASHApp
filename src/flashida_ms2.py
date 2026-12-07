@@ -349,3 +349,146 @@ def validate_bundle(folder):
         if not native or len(native) != run["targets"]:
             raise ValueError("Empty or changed target list")
     return manifest
+
+
+def preflight(folder, params, *, sequence=None, require_windows=True):
+    """Validate a reviewed queue before arming the existing Xcalibur watcher."""
+    import os
+    from src import flashida, flashida_method
+    if require_windows and os.name != "nt":
+        raise ValueError("Real MS2 acquisition requires FLASHApp on the Windows instrument PC")
+    folder = Path(folder).resolve()
+    manifest = validate_bundle(folder)
+    if (folder / "acquisition-result.json").exists():
+        raise ValueError("This bundle has already been launched; prepare a new bundle with fresh names")
+    exe = Path(str(params.get("executable") or ""))
+    raw = Path(str(params.get("raw-files") or ""))
+    if not exe.is_absolute() or exe.name.casefold() != "flash.exe" or not exe.is_file():
+        raise ValueError("Select the instrument Flash.exe, not the standalone simulator")
+    if not raw.is_absolute() or not raw.is_dir():
+        raise ValueError("Set the existing absolute instrument RAW output folder")
+    names = {r["name"].casefold() for r in manifest["runs"]}
+    if names & {n.casefold() for n in flashida.raw_names(raw)}:
+        raise ValueError("Targeted acquisitions require fresh RAW filenames; generate a new queue for retries")
+    sld = flashida.newest_sequence(raw)
+    if sld is None or (sequence is not None and sld.resolve() != Path(sequence).resolve()):
+        raise ValueError("Save the dedicated MS2 Xcalibur sequence in the RAW output folder first")
+    sequence_rows = flashida.sequence_rows(sld)
+    actual = [r["name"].casefold() for r in sequence_rows]
+    if len(actual) != len(names) or set(actual) != names:
+        raise ValueError("Newest Xcalibur sequence must contain exactly the reviewed MS2 RAW names, once each")
+    for run in manifest["runs"]:
+        method = read_json(folder / run["method"])
+        issues = flashida_method.check(method)
+        if issues:
+            raise ValueError(f"{run['name']}: generated method fails FLASHApp validation: {'; '.join(map(str, issues))}")
+    return {"folder": str(folder), "bundle_sha256": digest(folder / BUNDLE_FILE),
+            "executable": str(exe.resolve()), "raw-files": str(raw.resolve()),
+            "sequence": str(sld.resolve()), "sequence_sha256": digest(sld)}
+
+
+def verify_launch(request):
+    folder = Path(request["folder"])
+    if digest(folder / BUNDLE_FILE) != request["bundle_sha256"]:
+        raise ValueError("Reviewed MS2 manifest changed")
+    current = preflight(folder, request, sequence=request["sequence"])
+    if current["sequence_sha256"] != request["sequence_sha256"]:
+        raise ValueError("Xcalibur sequence changed after review")
+    return validate_bundle(folder)
+
+
+def verify_run(request, name, method_path):
+    """Check selected run immediately before invoking Flash.exe (RAW now exists)."""
+    folder = Path(request["folder"])
+    if digest(folder / BUNDLE_FILE) != request["bundle_sha256"]:
+        raise ValueError("MS2 manifest changed after approval")
+    from src import flashida
+    latest = flashida.newest_sequence(request["raw-files"])
+    if latest is None or latest.resolve() != Path(request["sequence"]).resolve() or digest(latest) != request["sequence_sha256"]:
+        raise ValueError("Xcalibur sequence changed after arming")
+    manifest = read_json(folder / BUNDLE_FILE)
+    run = next(r for r in manifest["runs"] if r["name"] == name)
+    for rel in (run["method"], run["inclusion"]):
+        if digest(folder / rel) != manifest["files"][rel]:
+            raise ValueError("Reviewed method or inclusion list changed")
+    if read_json(method_path) != read_json(folder / run["method"]):
+        raise ValueError("Worker method does not match the reviewed method")
+
+
+def wait_raw_stable(path, *, timeout=120, interval=2, consecutive=3):
+    """File-size/mtime stability is a safeguard, NOT proof of vendor closure."""
+    import time
+    path = Path(path)
+    deadline = time.monotonic() + timeout
+    previous, quiet = None, 0
+    while time.monotonic() < deadline:
+        st = path.stat()
+        current = (st.st_size, st.st_mtime_ns)
+        quiet = quiet + 1 if st.st_size > 0 and current == previous else 0
+        if quiet >= consecutive:
+            return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+        previous = current
+        time.sleep(interval)
+    raise RuntimeError(f"RAW file did not become stable: {path}")
+
+
+def evaluate_run(bundle, run, recorded):
+    """Native scan-level evidence only, not a new FDR-controlled identification."""
+    from src.flashida_comparison import compare
+    folder = Path(bundle) / run["name"]
+    native = recorded.get("native_log_directory")
+    if not native:
+        return {"state": "unavailable", "reason": "No uniquely associated native log folder"}
+    out = folder / "evaluation"
+    try:
+        summary, _ = compare(folder / "selected_targets.tsv", Path(native), out,
+                             source="instrument", measured_cvs={run["cv"]})
+        return {"state": "complete", "summary": summary}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {"state": "unavailable", "reason": str(exc)}
+
+
+def execute_targeted(workflow, request):
+    """Reuse the managed instrument watcher without re-running MS1 analysis."""
+    from src.flashida_controller import ExperimentController, acquisition_id
+    folder = Path(request["folder"])
+    manifest = verify_launch(request)
+    plan = {"runs": [{"file_path": str(Path(request["raw-files"]) / (r["name"] + ".raw")),
+                     "sample_id": r["sample_id"], "condition": r["condition"], "faims_cv": str(r["cv"])}
+                    for r in manifest["runs"]], "contrasts": []}
+    controller = ExperimentController(workflow.workflow_dir, "instrument", plan, managed=False)
+    controller.record.update(phase="targeted_ms2", parent_experiment_id=manifest["experiment_id"],
+                             bundle_id=manifest["bundle_id"], bundle=str(folder))
+    controller._save()
+    run_rows = [{"name": r["name"], "method": read_json(folder / r["method"])} for r in manifest["runs"]]
+    result_file = folder / "acquisition-result.json"
+    if result_file.exists():
+        raise ValueError("This bundle has already been launched; prepare a new bundle with fresh names")
+    report = {"state": "running", "experiment_id": manifest["experiment_id"], "bundle_id": manifest["bundle_id"],
+              "runs": [], "request": request}
+    write_json(result_file, report)
+    try:
+        ok = controller.execute(lambda progress: workflow._acquire(request, run_rows, progress, True,
+                                                                     targeted=request))
+        for run in manifest["runs"]:
+            state = controller.record["runs"][acquisition_id(run["name"] + ".raw")]
+            entry = {"name": run["name"], "sample_id": run["sample_id"], "cv": run["cv"],
+                     "planned_targets": run["targets"], **state}
+            if state["state"] == "complete":
+                try:
+                    entry["raw_fingerprint"] = wait_raw_stable(state["raw_path"])
+                except (OSError, RuntimeError) as exc:
+                    entry["state"] = "raw_unverified"
+                    entry["error"] = str(exc)
+                    ok = False
+                else:
+                    entry["evaluation"] = evaluate_run(folder, run, state)
+            report["runs"].append(entry)
+            write_json(result_file, report)
+        report["state"] = "complete" if ok else "failed"
+        write_json(result_file, report)
+        return ok
+    except BaseException as exc:
+        report.update(state="failed", error=str(exc) or type(exc).__name__)
+        write_json(result_file, report)
+        raise
