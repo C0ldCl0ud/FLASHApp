@@ -76,10 +76,15 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
     records = tdp.eligible_records(root)
     if not records:
         st.caption("Complete a full managed acquisition before running analysis.")
+        if analysis_running and st.button("Stop TDP analysis", key=f"tdp-stop-{root}"):
+            acquisition.stop_analysis()
+            st.rerun()
         return
     active = tdp.read_json(Path(analysis_wf.workflow_dir) / tdp.REQUEST_FILE) if analysis_running else {}
     ids = {record["experiment_id"]: record for record in records}
     requested = active.get("record", {}).get("experiment_id")
+    if running:
+        requested = tdp.read_json(root / "active-analysis.json").get("experiment_id") or tdp.read_json(root / "experiment-state.json").get("experiment_id")
     if requested in ids:
         selected = requested
         st.caption(f"Analyzing experiment {selected[:8]}")
@@ -121,6 +126,9 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
         st.dataframe(report["stages"], hide_index=True, width="stretch")
     if state == "complete":
         st.success(f"Analysis completed · {report.get('inclusion_summary', {}).get('total_targets', 0)} targets")
+        for cv, item in report.get("inclusion_summary", {}).get("cv_groups", {}).items():
+            if item.get("warning"):
+                st.warning(f"{cv}: {item['warning']}")
         for file in sorted((folder / "inclusion_list").glob("*.tsv")):
             st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
                                key=f"tdp-download-{folder}-{file.name}")
