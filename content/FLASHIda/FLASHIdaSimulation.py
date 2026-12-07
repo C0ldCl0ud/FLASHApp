@@ -11,7 +11,6 @@ import streamlit as st
 
 from src import flashida_simulation as replay, flashida_experiment as design
 from src.common.common import native_dialog_available, tk_file_dialog
-from src.Workflow import FlashidaSimulationWorkflow
 from src.render.flashida_design import render_design_editor
 
 
@@ -119,8 +118,7 @@ def _show_results(wf):
                                key=f"flashida-simulation-dl-{folder.name}-{name}")
 
 
-def render_simulation() -> None:
-    wf = FlashidaSimulationWorkflow()
+def render_simulation(wf, acquisition) -> None:
     running = wf.get_workflow_status().get("running", False)
     st.caption("Offline MS1 acquisition replay. Every file's design metadata is stored "
                "with its simulated MS2 requests; no MS2 spectra are generated.")
@@ -156,18 +154,13 @@ def render_simulation() -> None:
     if running:
         a.info("MS1 replay in progress.")
         if b.button("⏹ Stop simulation", use_container_width=True):
-            current = wf.parameter_manager.get_parameters_from_json()
-            active = [p for p in replay.list_runs(wf.workflow_dir, current)
-                      if replay.read_run(p).get("state") in ("preparing", "running")]
-            for folder in active:
-                replay.stop_children(folder)
-            if wf.stop_workflow():
-                for folder in active:
-                    metadata = replay.read_run(folder)
-                    if metadata.get("state") in ("preparing", "running"):
-                        metadata.update(state="cancelled", error="Stopped by user")
-                        replay.write_json(folder / "simulation.json", metadata)
-            st.rerun()
+            try:
+                acquisition.stop("simulation")
+            except (ValueError, OSError) as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
+
     else:
         if a.button("Save experimental design", use_container_width=True):
             try:
@@ -201,8 +194,12 @@ def render_simulation() -> None:
             except (ValueError, OSError, ImportError, json.JSONDecodeError) as exc:
                 st.error(str(exc))
             else:
-                wf.start_workflow()
-                st.rerun()
+                try:
+                    acquisition.start('simulation')
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
 
     if (design_folder / "design.tsv").is_file():
         with c.popover("OpenMS design outputs", use_container_width=True):
