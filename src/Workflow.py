@@ -1176,6 +1176,11 @@ class FlashidaSimulationWorkflow(WorkflowManager):
         for key, label, default, help_text in fields:
             self.ui.input_widget(key=key, name=label, default=default,
                                  widget_type="text", help=help_text, reactive=True)
+        self.ui.input_widget(key="faims-replay-mode", name="FAIMS replay mode",
+                             default="recorded-cv", options=["recorded-cv", "native-cycle"],
+                             widget_type="selectbox", reactive=True,
+                             help="recorded-cv: original scan order, independent native state per CV; "
+                                  "native-cycle: one shared native scheduler; fail if its requested CV differs.")
 
     def execution(self) -> bool:
         from src.flashida_simulation import execute_batch
