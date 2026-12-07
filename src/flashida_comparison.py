@@ -15,7 +15,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import re
 
 PROTON = 1.007276466621
 DEFAULT_PPM = 10.0
@@ -236,16 +235,19 @@ def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_M
         keys = masses[decision.cv]
         left, right = bisect_left(keys, mass / (1 + ratio)), bisect_right(keys, mass / (1 - ratio))
         return [(t, z, (mass - t.mass) / t.mass * 1e6) for t in pool[left:right]
-                if (t.charge == -1 or t.charge == z)
+                if (t.charge == -1 or t.charge == z or z is None)
                 and t.start - margin <= decision.rt <= t.end + margin]
 
     for d in decisions:
         found = []
         if d.cv is None or d.rt is None or d.rt < 0 or (measured_cvs is not None and d.cv not in measured_cvs):
             status = "not_evaluable"
-        elif d.mass is not None:
+        elif d.mass is not None and d.mass_basis == "native_mass":
             found = candidates(d, d.mass, d.charge)
-            if len(found) == 1:
+            if found and d.charge is None and any(t.charge != -1 for t, _, _ in found):
+                status = "ambiguous"
+                ambiguous.update(t.id for t, _, _ in found)
+            elif len(found) == 1:
                 status = "matched"
                 matched.add(found[0][0].id)
                 if d.acquired is True:
@@ -258,7 +260,7 @@ def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_M
             else:
                 status = "ida_only_command"
         elif d.mz is not None and d.mz > PROTON:
-            for z in range(1, max_charge + 1):
+            for z in ([d.charge] if d.charge is not None else range(1, max_charge + 1)):
                 found.extend(candidates(d, (d.mz - PROTON) * z, z))
             status = "tentative_mz" if found else "mz_only_no_candidate"
             tentative.update(t.id for t, _, _ in found)
@@ -284,14 +286,17 @@ def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_M
                             "matched_logged_identification": t.id in identified_hits})
         for reason in t.reasons:
             by_reason[reason][status] += 1
-    summary = {"commands": len(decisions), "command_status": dict(counts),
+    evaluable = counts["matched"] + counts["ambiguous"] + counts["ida_only_command"]
+    summary = {"commands": len(decisions), "mass_evaluable_commands": evaluable, "command_status": dict(counts),
                "native_precursor_ids": len({d.precursor_id for d in decisions if d.precursor_id}) or None,
                "acquired_ms2_commands": sum(d.acquired is True for d in decisions) if all(d.acquired is not None for d in decisions) else None,
                "logged_identified_ms2_commands": sum(d.identified is True and d.acquired is True for d in decisions) if all(d.identified is not None and d.acquired is not None for d in decisions) else None,
                "inclusion_targets": len(targets), "eligible_targets": len(eligible),
                "matched_targets": len(matched), "target_status": dict(Counter(r["status"] for r in target_rows)),
-               "coverage": len(matched) / len(eligible) if eligible else None,
-               "matched_acquired_targets": len(acquired_hits), "matched_logged_identified_targets": len(identified_hits),
+               "confirmed_coverage_lower_bound": len(matched) / len(eligible) if eligible else None,
+               "coverage": len(matched) / len(eligible) if eligible and evaluable == len(decisions) else None,
+               "matched_acquired_targets": len(acquired_hits) if all(d.acquired is not None for d in decisions) else None,
+               "matched_logged_identified_targets": len(identified_hits) if all(d.identified is not None and d.acquired is not None for d in decisions) else None,
                "by_reason": {k: dict(v) for k, v in by_reason.items()}}
     return summary, detail, target_rows
 
