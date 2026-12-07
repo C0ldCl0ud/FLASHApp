@@ -150,6 +150,9 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
                                key=f"tdp-download-{folder}-{file.name}")
         from src.render.flashida_comparison import render_comparison
         render_comparison(ids[selected], folder, disabled=running or analysis_running)
+        from src.render.flashida_ms2 import render_targeted_panel
+        render_targeted_panel(ids[selected], folder, acquisition, disabled=running or analysis_running,
+                              instrument=source == "instrument")
     elif state in ("failed", "cancelled", "interrupted"):
         st.warning(report.get("error", "Analysis did not complete successfully."))
     for file in (folder / "analysis-manifest.json", folder / "experimental_design" / "design.tsv",
