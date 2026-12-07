@@ -1,11 +1,12 @@
 """Shared TDP analysis settings, execution and history widgets."""
 from pathlib import Path
+import csv
+from itertools import islice
 import hashlib
 
 import streamlit as st
 
 from src import flashida_tdp as tdp
-from src.flashida_controller import read_progress
 
 
 def render_settings(workspace, simulation_params, disabled):
@@ -129,11 +130,31 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
         for cv, item in report.get("inclusion_summary", {}).get("cv_groups", {}).items():
             if item.get("warning"):
                 st.warning(f"{cv}: {item['warning']}")
+        cv_reports = report.get("inclusion_summary", {}).get("cv_groups", {})
+        if cv_reports:
+            st.dataframe([{"CV group": cv, "Selection": item.get("selection_source"),
+                           "Targets": item.get("exported_targets", 0)}
+                          for cv, item in cv_reports.items()], hide_index=True)
+        for contrast, item in report.get("contrast_summary", {}).get("contrasts", {}).items():
+            for cv, reason in item.get("skipped_cv_groups", {}).items():
+                st.caption(f"Contrast {contrast} skipped for {cv}: {reason}")
+        combined = folder / "inclusion_list" / "inclusion_list.tsv"
+        if combined.is_file():
+            with combined.open(encoding="utf-8", newline="") as stream:
+                preview = list(islice(csv.DictReader(stream, delimiter="\t"), 200))
+            if preview:
+                st.caption("Inclusion list preview (first 200 targets)")
+                st.dataframe(preview, hide_index=True, width="stretch")
         for file in sorted((folder / "inclusion_list").glob("*.tsv")):
             st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
                                key=f"tdp-download-{folder}-{file.name}")
     elif state in ("failed", "cancelled", "interrupted"):
         st.warning(report.get("error", "Analysis did not complete successfully."))
+    for file in (folder / "analysis-manifest.json", folder / "experimental_design" / "design.tsv",
+                 folder / "experimental_design" / "run_metadata.tsv", folder / "experimental_design" / "contrast.tsv"):
+        if file.is_file():
+            st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
+                               key=f"tdp-artifact-{folder}-{file.name}")
     st.code(str(folder), language=None)
     with st.expander("Analysis manifest"):
         st.json(report)
