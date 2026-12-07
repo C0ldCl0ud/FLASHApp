@@ -170,3 +170,21 @@ def test_wsl_analysis_runs_from_relative_workspace_with_real_command_builder(tmp
         assert tdp.run_analysis(wf, record, settings)
     assert tdp.eligible_records(wf.workflow_dir)[0]["experiment_id"] == record["experiment_id"]
     assert len(tdp.analysis_dirs(wf.workflow_dir, record["experiment_id"])) == 1
+
+
+def test_relative_workspace_matches_absolute_active_attempt(tmp_path, monkeypatch):
+    app = tmp_path / "FLASHApp"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    root = Path("../workspace/flashida-ms1-simulation")
+    folder = root / "analysis" / "experiment" / "attempt"
+    folder.mkdir(parents=True)
+    tdp.write_json(folder / "launch.json", {"state": "starting"})
+    tdp.write_json(folder / "analysis-manifest.json", {"state": "running"})
+    tdp.write_json(root / "active-analysis.json", {"folder": str(folder.resolve())})
+    pointer = tdp.read_json(root / "active-analysis.json")
+    active = Path(pointer["folder"]).resolve()
+    attempts = tdp.analysis_dirs(root, "experiment")
+    assert attempts == [active]
+    assert tdp.analysis_status(attempts[0], running=active in attempts)["state"] == "running"
+    assert tdp.analysis_status(attempts[0], running=False)["state"] == "interrupted"
