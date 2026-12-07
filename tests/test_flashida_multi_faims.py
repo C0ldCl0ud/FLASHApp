@@ -112,3 +112,24 @@ def test_command_defaults_to_all_cvs_and_allows_strict_mode(tmp_path):
         cmd = producer_command(project="/mnt/c/project", environment="test", input_file=str(raw), run_dir=str(tmp_path),
                                replay_mode="native-cycle", cv="-60")
         assert "--replay-mode native-cycle" in cmd[-1] and "--cv -60.0" in cmd[-1]
+
+
+def test_native_literal_quote_tracking_ids(tmp_path):
+    from src.flashida_simulation import summarize
+    _, published, commands = fixture(tmp_path)
+    for i, command in enumerate(commands):
+        # The C# native logger writes String.Join with no CSV escaping.
+        native_id = '"' + str(i) + 'S'
+        command["tracking_id"] = "cv_route_1:" + native_id
+        command["native_tracking_id"] = native_id
+    fields = list(commands[0])
+    with (tmp_path / "commands.tsv").open("w", encoding="utf-8", newline="") as stream:
+        stream.write("\t".join(fields) + "\r\n")
+        for command in commands:
+            stream.write("\t".join(str(command[k]) for k in fields) + "\r\n")
+    audit = summarize(tmp_path)
+    assert audit["scans_completed"] == 5
+    assert audit["commands_by_disposition"] == {"survey_echo": 5, "unfulfilled": 2}
+    assert audit["ms2_requests_unfulfilled"] == 2
+    assert [d.id for d in simulation_decisions(tmp_path / "commands.tsv")] == [
+        command["tracking_id"] for command in commands if command["disposition"] == "unfulfilled"]
