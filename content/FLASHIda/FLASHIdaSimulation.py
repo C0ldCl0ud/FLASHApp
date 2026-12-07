@@ -4,82 +4,24 @@ The selected MS1 files, experimental design and contrasts share one persistent
 plan. The sample and contrast editor is shared with instrument mode.
 """
 from pathlib import Path
-import hashlib
 import json
 
 import streamlit as st
 
 from src import flashida_simulation as replay, flashida_experiment as design
 from src.common.common import native_dialog_available, tk_file_dialog
-from src.render.flashida_design import render_design_editor
-
-
-def _save_and_reset(workflow_dir, plan: dict, key: str) -> None:
-    design.save_plan(workflow_dir, plan)
-    st.session_state[key] = st.session_state.get(key, 0) + 1
-    st.rerun()
+from src.render.flashida_queue import render_source_queue
 
 
 def _edit_plan(wf, running: bool) -> dict:
-    root = wf.workflow_dir
-    plan = design.load_plan(root)
-    token = hashlib.sha256(str(root).encode()).hexdigest()[:10]
-    version_key = f"flashida-sim-edition-{token}"
-
-    st.subheader("MS1 acquisition queue")
-    st.caption("Choose the spectra to replay, then annotate **each acquisition** with "
-               "its sample ID, condition, biological replicate and optional replay CV filter. "
-               "These annotations are saved in the same plan used for the downstream OpenMS design.")
-
-    if not running:
-        defaults = wf.parameter_manager.get_parameters_from_json()
-        suggested = str(Path(defaults.get("wsl-project") or ".") / "data")
-        folder = st.text_input("Look for RAW/mzML files in a local folder",
-                               value=suggested, key=f"flashida-sim-folder-{token}")
-        available = []
-        if Path(folder).is_dir():
-            available = sorted(str(p.resolve()) for p in Path(folder).iterdir()
-                               if p.is_file() and p.suffix.lower() in (".raw", ".mzml"))
-        elif folder:
-            st.caption("Folder not found. Enter a different folder, or add an absolute file path below.")
-        picked = st.multiselect("Select precollected MS1 files", available,
-                                format_func=lambda p: Path(p).name,
-                                key=f"flashida-sim-selected-{token}",
-                                help="Selecting does not upload or copy RAW data. Add the selection to the design table.")
-        a, b = st.columns([2, 1])
-        if a.button("Add selected MS1 files", disabled=not picked,
-                    key=f"flashida-sim-add-{token}"):
-            try:
-                plan["runs"] = design.add_sources(plan["runs"], picked)
-            except ValueError as exc:
-                st.error(str(exc))
-            else:
-                _save_and_reset(root, plan, version_key)
-        manual_path = b.text_input("Or add file path", key=f"flashida-sim-manual-{token}",
-                                   placeholder="/mnt/c/.../sample.raw")
-        if manual_path:
-            if b.button("Add this file", key=f"flashida-sim-manual-add-{token}"):
-                try:
-                    plan["runs"] = design.add_sources(plan["runs"], [manual_path])
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    _save_and_reset(root, plan, version_key)
-        if native_dialog_available() and st.button("Browse MS1 files",
-                                                    key=f"flashida-sim-browse-{token}"):
-            paths = tk_file_dialog("Select RAW/mzML files",
-                                   [("MS1 RAW", "*.raw *.RAW"),
-                                    ("mzML", "*.mzML *.mzml")],
-                                   str(Path.home()), multiple=True)
-            if paths:
-                try:
-                    plan["runs"] = design.add_sources(plan["runs"], list(paths))
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    _save_and_reset(root, plan, version_key)
-
-    return render_design_editor(root, plan, running)
+    defaults = wf.parameter_manager.get_parameters_from_json()
+    suggested = str(Path(defaults.get("wsl-project") or ".") / "data")
+    def browse():
+        return tk_file_dialog("Select RAW/mzML files",
+                              [("MS1 RAW", "*.raw *.RAW"), ("mzML", "*.mzML *.mzml")],
+                              str(Path.home()), multiple=True)
+    return render_source_queue(wf.workflow_dir, running, suggested,
+                               browse=browse if native_dialog_available() else None)
 
 
 @st.fragment(run_every="3s")
