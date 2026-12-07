@@ -172,6 +172,19 @@ def write_json(path: Path, data: dict) -> None:
     os.replace(temp, path)
 
 
+def read_display_bytes(path: Path) -> bytes | None:
+    """Best-effort UI snapshot of a replay file on shared Windows/WSL storage.
+
+    Windows can replace a status file between any existence check and read,
+    or the NTFS mount can temporarily report ENODATA. The next UI refresh can
+    try again. Never use this tolerant reader for replay-completion validation.
+    """
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
 def read_run(folder: Path) -> dict:
     try:
         return json.loads((folder / "simulation.json").read_text(encoding="utf-8"))
