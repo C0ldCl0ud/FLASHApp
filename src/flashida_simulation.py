@@ -205,16 +205,33 @@ def verified_replay(folder: Path) -> dict:
             or status.get("last_completed_sequence") != count
             or status.get("last_received_sequence") != count):
         raise ValueError("Replay plan, producer and native completion disagree; update simulator if necessary")
-    expected = {}
-    for item in plan["replay_groups"]:
-        cv, n = item["cv"], item["ms1_count"]
-        if (cv in expected or type(n) is not int or n <= 0
-                or (cv is not None and (isinstance(cv, bool) or not isinstance(cv, (int, float))
-                                        or not math.isfinite(cv)))):
-            raise ValueError("Invalid replay CV group")
-        expected[cv] = n
-    if sum(expected.values()) != count:
+    def group_counts(groups):
+        result = {}
+        for item in groups:
+            cv, n = item["cv"], item["ms1_count"]
+            if (cv in result or type(n) is not int or n <= 0
+                    or (cv is not None and (isinstance(cv, bool) or not isinstance(cv, (int, float))
+                                            or not math.isfinite(cv)))):
+                raise ValueError("Invalid replay CV group")
+            result[cv] = n
+        return result
+
+    expected = group_counts(plan["replay_groups"])
+    source_counts = group_counts(plan["source_groups"])
+    if (sum(expected.values()) != count
+            or any(n > source_counts.get(cv, 0) for cv, n in expected.items())
+            or plan.get("all_source_ms1") is not (source_counts == expected)):
         raise ValueError("Replay plan group counts disagree")
+    limit, requested = plan.get("max_scans"), plan.get("requested_cv")
+    if limit is not None and (type(limit) is not int or limit <= 0 or count > limit):
+        raise ValueError("Replay scan limit disagrees with observed count")
+    selected = source_counts
+    if requested is not None:
+        selected = {cv: n for cv, n in source_counts.items() if cv is not None and abs(cv-requested) <= .01}
+        if len(selected) != 1 or not set(expected) <= set(selected):
+            raise ValueError("Replay did not obey the selected CV filter")
+    if count != min(sum(selected.values()), limit if limit is not None else sum(selected.values())):
+        raise ValueError("Replay did not cover the expected number of selected source scans")
 
     def voltage(row, enabled_key, cv_key):
         enabled = row[enabled_key]
@@ -500,8 +517,12 @@ def _execute_batch(params, workflow_dir, logger, plan, progress):
                 "success": success,
             })
             write_json(batch, record)
+            provenance = {}
+            if len(created) == 1:
+                meta = read_run(created[0])
+                provenance = {k: meta[k] for k in ("replay_mode", "all_source_ms1", "replayed_cv_groups") if k in meta}
             progress.update_run(row["file_path"], "complete" if success else "failed",
-                                directory=str(created[0]) if created else "")
+                                directory=str(created[0]) if len(created) == 1 else "", **provenance)
             if not success:
                 record["state"] = "failed"
                 write_json(batch, record)
