@@ -206,13 +206,16 @@ def validated_options(ppm, rt_margin_seconds, max_charge):
 
 
 def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_MARGIN_SECONDS,
-          max_charge=DEFAULT_MAX_CHARGE, measured_cvs=None):
+          max_charge=DEFAULT_MAX_CHARGE, measured_cvs=None, rt_range=None):
     """Match neutral mass within ppm and observed RT within the scheduling window.
 
     Exact numeric CV only. Unannotated CV never implies FAIMS off. No isotope
     correction or inferred proteoform identity. Multiple candidates are ambiguous.
     """
     validated_options(ppm, rt_margin_seconds, max_charge)
+    if rt_range is not None and (len(rt_range) != 2 or not all(math.isfinite(x) for x in rt_range)
+                                 or not 0 <= rt_range[0] < rt_range[1]):
+        raise ValueError("Invalid analysis retention-time range")
     by_cv = defaultdict(list)
     for t in targets:
         if t.cv is not None and (measured_cvs is None or t.cv in measured_cvs):
@@ -240,7 +243,9 @@ def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_M
 
     for d in decisions:
         found = []
-        if d.cv is None or d.rt is None or d.rt < 0 or (measured_cvs is not None and d.cv not in measured_cvs):
+        if d.rt is not None and rt_range is not None and not rt_range[0] <= d.rt <= rt_range[1]:
+            status = "outside_analysis_rt_range"
+        elif d.cv is None or d.rt is None or d.rt < 0 or (measured_cvs is not None and d.cv not in measured_cvs):
             status = "not_evaluable"
         elif d.mass is not None and d.mass_basis == "native_mass":
             found = candidates(d, d.mass, d.charge)
@@ -321,7 +326,7 @@ TARGET_FIELDS = ("target_id", "mass", "rt_start", "rt_end", "cv", "charge", "rea
 
 
 def compare(inclusion, log, out, *, source, measured_cvs=None, ppm=DEFAULT_PPM,
-            rt_margin_seconds=DEFAULT_RT_MARGIN_SECONDS, max_charge=DEFAULT_MAX_CHARGE):
+            rt_margin_seconds=DEFAULT_RT_MARGIN_SECONDS, max_charge=DEFAULT_MAX_CHARGE, rt_range=None):
     """Single acquisition comparison; results must be written into a new folder."""
     inclusion, log, out = Path(inclusion), Path(log), Path(out)
     if source == "simulation":
@@ -334,9 +339,9 @@ def compare(inclusion, log, out, *, source, measured_cvs=None, ppm=DEFAULT_PPM,
         raise ValueError("Unknown acquisition source")
     targets = load_targets(inclusion)
     summary, detail, target_rows = match(targets, decisions, ppm=ppm, rt_margin_seconds=rt_margin_seconds,
-                                         max_charge=max_charge, measured_cvs=measured_cvs)
+                                         max_charge=max_charge, measured_cvs=measured_cvs, rt_range=rt_range)
     summary.update(source=source, settings={"mass_tolerance_ppm": ppm, "extra_rt_margin_seconds": rt_margin_seconds,
-                                           "max_hypothesis_charge": max_charge},
+                                           "max_hypothesis_charge": max_charge, "analysis_rt_range_min": rt_range},
                    measured_cvs=sorted(measured_cvs) if measured_cvs is not None else None,
                    inputs=[fingerprint(p) for p in [inclusion, *inputs]])
     out.mkdir(parents=True, exist_ok=False)
@@ -352,14 +357,16 @@ def main(argv=None):
     p.add_argument("--log", type=Path, required=True, help="commands.tsv (simulation) or native run log folder (instrument)")
     p.add_argument("--source", choices=["simulation", "instrument"], required=True)
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--cv", type=float, action="append", help="Observed CV(s) for this acquisition; repeatable")
+    p.add_argument("--cv", type=float, action="append", required=True, help="Observed numeric CV(s) for this acquisition; repeatable")
+    p.add_argument("--analysis-rt-range", type=float, nargs=2, metavar=("MIN", "MAX"), help="M1 RT filter bounds in minutes, if enabled")
     p.add_argument("--ppm", type=float, default=DEFAULT_PPM)
     p.add_argument("--rt-margin-seconds", type=float, default=DEFAULT_RT_MARGIN_SECONDS)
     p.add_argument("--max-charge", type=int, default=DEFAULT_MAX_CHARGE)
     args = p.parse_args(argv)
     summary, _ = compare(args.inclusion, args.log, args.out, source=args.source,
                          measured_cvs={cv_key(x) for x in args.cv} if args.cv else None,
-                         ppm=args.ppm, rt_margin_seconds=args.rt_margin_seconds, max_charge=args.max_charge)
+                         ppm=args.ppm, rt_margin_seconds=args.rt_margin_seconds, max_charge=args.max_charge,
+                         rt_range=args.analysis_rt_range)
     print(json.dumps(summary, indent=2))
     return 0
 
