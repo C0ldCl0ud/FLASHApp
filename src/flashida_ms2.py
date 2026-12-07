@@ -244,6 +244,9 @@ def make_method(template, cv, inclusion, log_dir, strict):
     method = deepcopy(template)
     if not isinstance(method, dict) or not isinstance(method.get("ms_settings", {}).get("ms2"), dict):
         raise ValueError("Choose an instrument-validated FLASHIda method with MS2 settings")
+    max_precursors = method.get("precursor_selection", {}).get("max_precursors", 10)
+    if type(max_precursors) is not int or max_precursors <= 0:
+        raise ValueError("MS2 method must allow at least one selected precursor")
     method.setdefault("faims", {}).update(cv_values=[cv], max_cv_skip=0)
     method.setdefault("precursor_selection", {}).update(targeting="inclusion", strict_inclusion=strict)
     method.setdefault("files", {}).update(inclusion_list=str(Path(inclusion).resolve()), target_logs=[])
@@ -256,6 +259,7 @@ def make_bundle(ctx, policy, runs, template_path, *, excluded=None):
     p = policy_values(policy)
     template_path = Path(template_path).expanduser().resolve(strict=True)
     template = read_json(template_path)
+    template_hash = digest(template_path)
     checked = []
     names = []
     pairs = set()
@@ -292,7 +296,7 @@ def make_bundle(ctx, policy, runs, template_path, *, excluded=None):
     manifest = {"schema_version": 1, "state": "prepared", "bundle_id": out.name,
                 "experiment_id": ctx["record"]["experiment_id"], "source": ctx["record"]["source"],
                 "analysis": str(ctx["analysis"]), "policy": p, "inputs": ctx["inputs"],
-                "template": {"path": str(template_path), "sha256": digest(template_path)}, "runs": []}
+                "template": {"path": str(template_path), "sha256": template_hash}, "runs": []}
     try:
         for name, sample, group, selected, decisions in checked:
             folder = out / name
@@ -314,6 +318,11 @@ def make_bundle(ctx, policy, runs, template_path, *, excluded=None):
         write_json(out / BUNDLE_FILE, manifest)
     except BaseException:
         # Incomplete folders never get a prepared manifest.
+        raise
+    try:
+        validate_bundle(out)
+    except BaseException:
+        (out / BUNDLE_FILE).unlink(missing_ok=True)
         raise
     return out, manifest
 
@@ -348,6 +357,13 @@ def validate_bundle(folder):
         native = list(rows(folder / run["inclusion"], set(NATIVE_FIELDS)))
         if not native or len(native) != run["targets"]:
             raise ValueError("Empty or changed target list")
+        duration = float(method.get("global", {}).get("duration", 90))
+        if not math.isfinite(duration) or duration <= 0 or any(float(row["rt_end"]) > duration for row in native):
+            raise ValueError(f"{name}: target RT window extends beyond the authored method duration (minutes)")
+        deconv = method.get("deconvolution", {})
+        if any(float(row["mass"]) < float(deconv.get("min_mass", 0)) or
+               float(row["mass"]) > float(deconv.get("max_mass", math.inf)) for row in native):
+            raise ValueError(f"{name}: selected neutral masses exceed the method deconvolution mass bounds")
     return manifest
 
 
