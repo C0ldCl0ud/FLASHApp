@@ -26,7 +26,7 @@ def render_design_editor(root, plan: dict, running: bool, *, instrument: bool = 
     st.caption("Edit the cells below, then click **Save acquisition design**. "
                "Typing does not trigger a page refresh. The design can be saved "
                "as an incomplete draft; validation is shown below.")
-    with st.form(key=f"flashida-design-design-form-{token}-{version}",
+    with st.form(key=f"flashida-design-form-{token}-{version}",
                  clear_on_submit=False):
         if len(rows):
             edited = st.data_editor(
@@ -118,5 +118,18 @@ def render_design_editor(root, plan: dict, running: bool, *, instrument: bool = 
         else:
             design.save_plan(root, candidate, filename=filename)
             st.rerun()
+    if plan["runs"]:
+        try:
+            checked = design.validated_plan(plan, check_files=not instrument)
+        except ValueError as exc:
+            st.caption(f"Experimental design draft: {exc}")
+        else:
+            saved = design.load_plan(root, filename=filename)
+            if plan != saved:
+                st.warning("Save acquisition design to persist the current run assignments.")
+            else:
+                samples = len({row["sample_id"] for row in checked["runs"]})
+                st.success(f"Saved design: {len(checked['runs'])} acquisitions, "
+                           f"{samples} biological samples, {len(checked['contrasts'])} contrasts.")
     return plan
 
