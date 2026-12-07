@@ -219,3 +219,50 @@ def test_shared_lock_disallows_other_work_while_targeted_running(tmp_path):
     session = AcquisitionSession(wf("instrument"), wf("sim"), wf("analysis"), wf("ms2", True))
     with pytest.raises(ValueError, match="already running"):
         session._ensure_idle()
+
+
+def test_cancelled_report_retains_injection_states_without_claiming_raw_closure(tmp_path):
+    record, analysis, template = fixture(tmp_path)
+    ctx = m.read_context(record, analysis)
+    out, plan = m.make_bundle(ctx, {}, m.proposed_runs(ctx, {})[:3], template)
+    js(out / "acquisition-result.json", {"state": "running", "runs": []})
+    runs = {r["name"].casefold(): {"state": state} for r, state in
+            zip(plan["runs"], ("complete", "running", "waiting"))}
+    report = m.acquisition_report(out, {"bundle_id": out.name, "runs": runs}, stopped=True)
+    assert report["state"] == "cancelled"
+    assert [r["state"] for r in report["runs"]] == ["raw_unverified", "cancelled", "waiting"]
+
+
+def test_priority_uses_enabled_reason_and_negative_fc_selects_condition_b(tmp_path):
+    record, analysis, _ = fixture(tmp_path)
+    ctx = m.read_context(record, analysis)
+    ctx["manifest"]["settings"].update({"priority-quality": 2, "priority-conditional": 5,
+                                       "priority-diff-abundance": 3})
+    selected, _ = m.select_for_sample(ctx, "AA", "cv_m40", {"reasons": ["quality"]})
+    assert next(r for r in selected if r["consensus_feature_id"] == "conditional")["priority"] == "2"
+    diff = next(r for r in ctx["targets"] if r["consensus_feature_id"] == "differential")
+    stats = json.loads(diff["statistics"])
+    stats[0]["log2_fold_change"] = -2
+    diff["statistics"] = json.dumps(stats)
+    assert "differential" in ids(ctx, "AA", {"differential": "higher_condition"})
+    assert "differential" not in ids(ctx, "GA", {"differential": "higher_condition"})
+
+
+def test_native_log_evaluation_keeps_returned_ms2_and_identification_separate(tmp_path):
+    record, analysis, template = fixture(tmp_path)
+    ctx = m.read_context(record, analysis)
+    out, plan = m.make_bundle(ctx, {}, m.proposed_runs(ctx, {})[:1], template)
+    run = plan["runs"][0]
+    native = tmp_path / "native"
+    base = {"tracking_id": "S1", "ms_level": "1", "scan_type": "survey", "parent_tracking_id": "",
+            "precursor_id": "", "mono_mass": "", "precursor_mz": "", "charge": "", "faims_cv": "-40",
+            "faims_enabled": "1"}
+    ms2 = dict(base, tracking_id="R1", ms_level="2", scan_type="recording", parent_tracking_id="S1",
+               precursor_id="p", mono_mass="12000", precursor_mz="1001", charge="12")
+    tsv(native / "scan_commands.tsv", [base, ms2])
+    tsv(native / "scan_results.tsv", [{"tracking_id": "S1", "rt": "10", "ms_level": "1"},
+                                     {"tracking_id": "R1", "rt": "10", "ms_level": "2"}])
+    result = m.evaluate_run(out, run, {"native_log_directory": str(native)})
+    assert result["state"] == "complete"
+    assert result["summary"]["matched_acquired_targets"] == 1
+    assert result["summary"]["matched_logged_identified_targets"] is None
