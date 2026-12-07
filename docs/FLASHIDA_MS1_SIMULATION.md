@@ -236,3 +236,95 @@ are rerun for each new attempt. The original acquisition record is preserved.
 No contrasts means quality-only inclusion lists; single-run CV groups use
 original features rather than fabricated consensus. Actual multi-CV native
 simulation replay remains M3; targeted MS2 acquisition remains M4.
+
+
+## M2: comparing native FLASHIda decisions with TDP inclusion targets
+
+M2 is a shared analysis result in the acquisition page. It runs after a
+successful M1 analysis and can be repeated independently with different
+comparison parameters. It does not launch acquisition, replay, or
+deconvolution again. M1 remains successful if an M2 log is missing.
+
+### Data sources and scope
+
+- Simulation: the experiment-bound `commands.tsv` from the full replay;
+  only MS2 requests with disposition `unfulfilled` count. Survey echoes,
+  AGC acknowledgements and MS3 requests do not count.
+- Instrument: the newly created native log folder for each RAW name,
+  determined by the difference before and after the instrument worker call.
+  `scan_commands.tsv` supplies native mono_mass, charge, CV and tracking
+  IDs; `scan_results.tsv` supplies parent survey RT (or returned MS2 RT
+  when the parent RT is unavailable) and evidence of returned MS2 scans.
+  `identification.tsv` supplies logged scan-level identifications. These
+  are not an independent FDR-validated identification analysis.
+- Both sources use the M1 inclusion-list details, preserving CV and
+  consensus/feature identity, neutral mass, charge, scheduling window
+  and all selection reasons. Only CVs present in that acquisition's
+  deconvolution manifest and baseline acquisition method are compared.
+  Unknown CVs are excluded; they are not assigned an invented voltage.
+  Native replay v1 remains single-CV; M3 is still required for multi-CV replay.
+- Automatically associated logs must come from an untargeted baseline
+  (method targeting=none). Targeted acquisitions are not independent
+  baselines. Missing/ambiguous logs are reported, not counted as no hits.
+
+### Matching and interpretation
+
+Defaults: 10 ppm neutral-mass tolerance, RT within the target's existing
+scheduled window (no extra margin), exact numeric FAIMS CV (six decimal
+places), any logged charge when target charge=-1. Positive target charges
+require a corresponding logged charge for a confirmed match. No isotope
+shift correction is assumed. Commands outside an enabled M1 RT filter
+are separately counted as out of scope. The defaults are configurable
+matching choices, not experimentally validated error bounds.
+
+A unique native-neutral-mass match is confirmed at the target level.
+Multiple compatible targets are ambiguous. Older replay commands lack
+mass and charge; hypothetical positive charge states 1..100 (configurable)
+can produce possible m/z matches, but these never count as confirmed,
+nor does an absence of an m/z candidate prove an IDA-only feature.
+An isolation m/z converted using a logged charge is also tentative
+when no native monoisotopic mass was logged.
+
+Report unique inclusion target coverage per acquisition and the union
+across acquisitions, not the sum of repeated commands. Selection reasons
+may overlap. The confirmed fraction is a lower bound, especially for
+older logs and partially available experiments. "Not matched" means
+no compatible confirmed command in the supplied logs, not proof of
+biological absence. Native precursor IDs are grouped separately.
+When replay lacks these IDs, native-mass commands can be grouped
+descriptively by CV, ppm and a 30-second RT span anchored at the first
+command; these are inferred groups, not unique proteoform identities.
+
+Each attempt is retained under
+`<analysis>/comparisons/<attempt>/`, with comparison_summary.json,
+experiment_target_coverage.tsv and per-acquisition command_matches.tsv,
+target_coverage.tsv and ida_precursor_groups.tsv. The summary records
+matching settings, per-run inputs (SHA-256), coverage and reasons.
+
+### Existing logs and standalone use
+
+Update FLASHApp to `feature/ida_target_comparison`; the thesis checkout
+remains on `feature/flexible_ms1_workflow`. For confirmed replay comparisons,
+use the updated standalone simulator from FlashIDA
+`feature/ida_target_comparison`. Its Windows CI builds and exports the
+managed executable; keep the already compatible native OpenMS.dll and
+shared data. Old logs remain readable for tentative m/z comparison.
+
+A historical comparison that is not associated with an M1 experiment
+can be run explicitly from the FLASHApp repository, using the combined
+seven-column inclusion_list.tsv (or the details TSV, preferred):
+
+    python -m src.flashida_comparison \
+      --source simulation --log /path/to/commands.tsv \
+      --inclusion /path/to/inclusion_list.tsv \
+      --cv -40 --out /path/to/new_comparison
+
+For instrument logs, use `--source instrument --log /path/to/native_run_folder`.
+Specify the actual observed CV(s), repeating --cv for multiple values.
+For a filtered M1 analysis, pass --analysis-rt-range MIN MAX (minutes).
+Manual comparisons rely on the caller to choose the correct corresponding
+untargeted run and inclusion list; they do not prove provenance automatically.
+
+Simulation cannot acquire or identify MS2 spectra. Real instrument
+integration and log schema compatibility still require a physical
+acceptance test. M2 does not perform targeted MS2 acquisition (M4).
