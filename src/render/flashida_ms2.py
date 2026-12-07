@@ -2,7 +2,6 @@
 from pathlib import Path
 import hashlib
 import json
-from itertools import islice
 import zipfile
 import io
 
@@ -13,13 +12,20 @@ from src import flashida_ms2 as ms2
 from src.flashida_controller import read_progress
 
 
+@st.cache_data(ttl=60, max_entries=3, show_spinner=False)
+def _context(record, analysis):
+    return ms2.read_context(record, analysis)
+
+
 def render_targeted_panel(record, analysis, acquisition, *, disabled=False, instrument=False):
     st.subheader("Targeted MS2 acquisition")
     st.caption("Prepare sample-specific inclusion lists. One injection per measured CV; "
                "the native five-column list does not encode CV. No hardware is started during preparation.")
     token = hashlib.sha256(str(analysis).encode()).hexdigest()[:12]
+    if not st.checkbox("Open MS2 preparation and review", key=f"ms2-open-{token}", value=False):
+        return
     try:
-        ctx = ms2.read_context(record, analysis)
+        ctx = _context(record, analysis)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         st.warning(f"Target preparation unavailable: {exc}")
         return
@@ -132,13 +138,16 @@ def render_targeted_panel(record, analysis, acquisition, *, disabled=False, inst
     result_file = folder / "acquisition-result.json"
     if result_file.is_file():
         result = ms2.read_json(result_file)
+        targeted = acquisition.targeted
+        if result["state"] == "running" and targeted is not None and not targeted.get_workflow_status()["running"]:
+            result = ms2.acquisition_report(folder, read_progress(targeted.workflow_dir, running=True))
         st.write("Targeted acquisition:", result["state"])
         st.dataframe(pd.DataFrame([{"Run": r["name"], "State": r["state"], "CV": r["cv"],
             "Planned targets": r["planned_targets"],
             "Matched returned MS2 targets": r.get("evaluation", {}).get("summary", {}).get("matched_acquired_targets"),
             "Logged identified targets": r.get("evaluation", {}).get("summary", {}).get("matched_logged_identified_targets"),
             "Evaluation": r.get("evaluation", {}).get("state", "")} for r in result["runs"]]), hide_index=True)
-        st.download_button("Download acquisition report", result_file.read_bytes(), file_name=result_file.name,
+        st.download_button("Download acquisition report", json.dumps(result, indent=2), file_name=result_file.name,
                            key=f"ms2-result-{folder}")
         return
     if not instrument:
