@@ -2,7 +2,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src import flashida
+from src import flashida, flashida_experiment as design, flashida_method
 from src.common.common import local_workspaces_dir, page_setup, save_params
 from src.workflow._log_status import classify_log_outcome
 
@@ -14,6 +14,7 @@ if not flashida.available():
 
 from src.Workflow import IdaWorkflow, FlashidaSimulationWorkflow  # noqa: E402
 from src.render import ida_runs  # noqa: E402
+from src.render.flashida_design import render_design_editor  # noqa: E402
 
 wf = IdaWorkflow()
 sim_wf = FlashidaSimulationWorkflow()
@@ -24,8 +25,10 @@ wf_params = wf.parameter_manager.get_parameters_from_json()
 st.title('FLASHIda acquisition')
 st.caption('🛠️ Developer feature · choose an instrument run or offline MS1 simulation')
 mode_key = 'flashida-acquisition-source'
-if mode_key not in st.session_state:
+if running != sim_running:
     st.session_state[mode_key] = 'Simulation' if sim_running else 'Instrument'
+elif mode_key not in st.session_state:
+    st.session_state[mode_key] = 'Instrument'
 mode = st.segmented_control(
     'Acquisition source', ['Instrument', 'Simulation'],
     key=mode_key, disabled=running or sim_running,
@@ -67,6 +70,27 @@ def start_bar() -> None:
     if now_running != running:
         # The acquisition started or ended since the page was drawn
         st.rerun()
+    # Keep the instrument run queue authoritative. A fragment rerun after a
+    # name/method edit also refreshes this projection before the start bar.
+    saved = design.load_plan(wf.workflow_dir, filename=design.INSTRUMENT_PLAN_FILE)
+    try:
+        plan = design.instrument_plan(saved, flashida_method.load_runs(wf.workflow_dir), raw_dir)
+    except ValueError as exc:
+        st.caption(f'Experimental design: {exc}')
+    else:
+        render_design_editor(wf.workflow_dir, plan, running, instrument=True)
+        if plan['runs']:
+            try:
+                design.validated_plan(plan, check_files=False)
+            except ValueError as exc:
+                st.caption(f'Experimental design draft: {exc}')
+            else:
+                if plan != saved:
+                    st.warning('Save acquisition design to persist the current run assignments.')
+                else:
+                    st.success('Experimental design saved and valid for the planned RAW files.')
+        st.caption('Design metadata is optional for existing instrument-only IDA runs. '
+                   'Automatic TDP analysis is not enabled yet.')
     st.write('')
     with st.container(border=True):
         a, b = st.columns([5, 1.4], vertical_alignment='center')
