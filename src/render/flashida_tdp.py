@@ -1,0 +1,131 @@
+"""Shared TDP analysis settings, execution and history widgets."""
+from pathlib import Path
+import hashlib
+
+import streamlit as st
+
+from src import flashida_tdp as tdp
+from src.flashida_controller import read_progress
+
+
+def render_settings(workspace, simulation_params, disabled):
+    s = tdp.load_settings(workspace, simulation_params)
+    token = hashlib.sha256(str(workspace).encode()).hexdigest()[:10]
+    with st.expander("TDP analysis settings", expanded=False):
+        st.caption("Shared for instrument and simulation. Save changes before starting acquisition or analysis.")
+        with st.form(f"tdp-settings-{token}", clear_on_submit=False):
+            modes = ["acquisition-and-analysis", "acquisition-only"]
+            s["execution-mode"] = st.radio("After a successful full MS1 experiment", modes,
+                index=modes.index(s["execution-mode"]), format_func=lambda x: {
+                    "acquisition-and-analysis": "Automatically run TDP analysis",
+                    "acquisition-only": "Acquisition only"}[x], disabled=disabled)
+            s["wsl-project"] = st.text_input("WSL thesis checkout", value=s["wsl-project"], disabled=disabled)
+            s["wsl-environment"] = st.text_input("WSL conda environment", value=s["wsl-environment"], disabled=disabled)
+            st.markdown("**FAIMS and deconvolution**")
+            s["faims-mode"] = st.selectbox("FAIMS mode", ["auto", "require"],
+                index=["auto", "require"].index(s["faims-mode"]), disabled=disabled)
+            a, b = st.columns(2)
+            s["min-mass-da"] = a.number_input("Minimum mass (Da; 0 = native default)", min_value=0., value=float(s["min-mass-da"]), disabled=disabled)
+            s["min-charge"] = b.number_input("Minimum charge (0 = native default)", min_value=0, value=int(s["min-charge"]), disabled=disabled)
+            s["rt-filter-enabled"] = st.checkbox("Enable retention-time filtering", value=s["rt-filter-enabled"], disabled=disabled)
+            a, b = st.columns(2)
+            s["rt-min-minutes"] = a.number_input("RT min (minutes)", min_value=0., value=float(s["rt-min-minutes"]), disabled=disabled)
+            s["rt-max-minutes"] = b.number_input("RT max (minutes)", min_value=0., value=float(s["rt-max-minutes"]), disabled=disabled)
+            st.markdown("**Alignment and differential abundance**")
+            s["rt-alignment"] = st.selectbox("RT alignment", ["pose", "none"], index=["pose", "none"].index(s["rt-alignment"]), disabled=disabled)
+            st.caption("Partial FLASHQuant consensus; DA is executed only for explicit contrasts.")
+            a, b = st.columns(2)
+            s["q-threshold"] = a.number_input("Q-value threshold", min_value=0.000001, max_value=1., value=float(s["q-threshold"]), format="%.6f", disabled=disabled)
+            s["abs-log2fc-threshold"] = b.number_input("Minimum absolute log2 fold change", min_value=0., value=float(s["abs-log2fc-threshold"]), disabled=disabled)
+            st.markdown("**Inclusion-list selection**")
+            a, b, c = st.columns(3)
+            s["min-qscore"] = a.number_input("Minimum Qscore2D", min_value=0., max_value=1., value=float(s["min-qscore"]), disabled=disabled)
+            fraction = b.number_input("Top fraction (%)", min_value=.01, max_value=100., value=float(s["top-fraction"])*100, disabled=disabled)
+            s["top-fraction"] = fraction / 100
+            s["rt-margin-seconds"] = c.number_input("RT margin (seconds)", min_value=0., value=float(s["rt-margin-seconds"]), disabled=disabled)
+            a, b, c = st.columns(3)
+            for col, key, label in ((a, "priority-quality", "Quality priority"),
+                                    (b, "priority-diff-abundance", "DA priority"),
+                                    (c, "priority-conditional", "Conditional priority")):
+                s[key] = col.number_input(label, min_value=0, value=int(s[key]), disabled=disabled)
+            st.markdown("**Native executable paths (in WSL)**")
+            for key in tdp.DEFAULT_SETTINGS:
+                if key.endswith("-executable"):
+                    s[key] = st.text_input(key.removesuffix("-executable"), value=s[key], disabled=disabled)
+            save = st.form_submit_button("Save TDP settings", disabled=disabled)
+        if save:
+            if s["rt-filter-enabled"] and s["rt-min-minutes"] >= s["rt-max-minutes"]:
+                st.error("Minimum RT must be less than maximum RT.")
+            elif not s["wsl-project"].strip() or not s["wsl-environment"].strip():
+                st.error("Set the thesis checkout and conda environment.")
+            elif any(not s[key].strip() for key in s if key.endswith("-executable")):
+                st.error("Native executable names/paths cannot be empty.")
+            else:
+                tdp.save_settings(workspace, s)
+                st.success("TDP settings saved.")
+
+
+@st.fragment(run_every="2s")
+def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was_analysis_running):
+    running = wf.get_workflow_status()["running"]
+    analysis_running = analysis_wf.get_workflow_status()["running"]
+    if running != was_running or analysis_running != was_analysis_running:
+        st.rerun()
+    root = Path(wf.workflow_dir)
+    st.subheader("TDP analysis")
+    records = tdp.eligible_records(root)
+    if not records:
+        st.caption("Complete a full managed acquisition before running analysis.")
+        return
+    active = tdp.read_json(Path(analysis_wf.workflow_dir) / tdp.REQUEST_FILE) if analysis_running else {}
+    ids = {record["experiment_id"]: record for record in records}
+    requested = active.get("record", {}).get("experiment_id")
+    if requested in ids:
+        selected = requested
+        st.caption(f"Analyzing experiment {selected[:8]}")
+    else:
+        selected = st.selectbox("Completed experiment", list(ids),
+            format_func=lambda key: f"{key[:8]} · {ids[key].get('started', '')} · {len(ids[key]['runs'])} acquisitions",
+            key=f"tdp-experiment-{root}", disabled=running or analysis_running)
+    if analysis_running:
+        if st.button("Stop TDP analysis", key=f"tdp-stop-{root}"):
+            try:
+                acquisition.stop_analysis()
+            except (ValueError, OSError) as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
+    elif not running and st.button("Run / rerun analysis only", key=f"tdp-rerun-{root}"):
+        try:
+            acquisition.start_analysis(source, selected)
+        except (ValueError, OSError) as exc:
+            st.error(str(exc))
+        else:
+            st.rerun()
+    folders = tdp.analysis_dirs(root, selected)
+    if not folders:
+        st.caption("No analysis attempts for this experiment.")
+        return
+    owner = analysis_wf if analysis_running else wf
+    pointer = tdp.read_json(Path(owner.workflow_dir) / "active-analysis.json")
+    active_folder = Path(pointer["folder"]) if pointer.get("folder") else None
+    if active_folder in folders:
+        folder = active_folder
+    else:
+        folder = st.selectbox("Analysis attempt", folders, format_func=lambda path: path.name,
+                              key=f"tdp-attempt-{root}-{selected}")
+    report = tdp.analysis_status(folder, running=folder == active_folder and (running or analysis_running))
+    state = report.get("state", "unknown")
+    st.caption(f"{folder.name} · {state}")
+    if report.get("stages"):
+        st.dataframe(report["stages"], hide_index=True, width="stretch")
+    if state == "complete":
+        st.success(f"Analysis completed · {report.get('inclusion_summary', {}).get('total_targets', 0)} targets")
+        for file in sorted((folder / "inclusion_list").glob("*.tsv")):
+            st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
+                               key=f"tdp-download-{folder}-{file.name}")
+    elif state in ("failed", "cancelled", "interrupted"):
+        st.warning(report.get("error", "Analysis did not complete successfully."))
+    st.code(str(folder), language=None)
+    with st.expander("Analysis manifest"):
+        st.json(report)
