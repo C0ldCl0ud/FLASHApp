@@ -151,3 +151,52 @@ def test_openms_design_generated_with_real_thesis_api(tmp_path):
         "contrast_id\tcondition_a\tcondition_b\n"
         "glucose_vs_acetate\tglucose\tacetate\n"
     )
+
+
+def test_instrument_design_accepts_future_raw_files_and_preserves_annotations(tmp_path):
+    queue = [{"name": "AA", "method_file": "baseline.json"},
+             {"name": "GA", "method_file": "other.json"}]
+    plan = d.instrument_plan({"runs": [], "contrasts": []}, queue, str(tmp_path))
+    assert [Path(row["file_path"]).name for row in plan["runs"]] == ["AA.raw", "GA.raw"]
+    assert all(not Path(row["file_path"]).exists() for row in plan["runs"])
+    assert all(not row["sample_id"] for row in plan["runs"])
+    plan["runs"] = d.apply_ecoli_preset(plan["runs"])
+    assert len(d.validated_plan(plan, check_files=False)["runs"]) == 2
+    with pytest.raises(ValueError, match="does not exist"):
+        d.validated_plan(plan)
+    d.save_plan(tmp_path, plan, filename=d.INSTRUMENT_PLAN_FILE)
+    assert d.load_plan(tmp_path, filename=d.INSTRUMENT_PLAN_FILE) == plan
+    assert d.load_plan(tmp_path) == {"runs": [], "contrasts": []}
+    d.save_plan(tmp_path, {"runs": [], "contrasts": []})
+    assert d.load_plan(tmp_path, filename=d.INSTRUMENT_PLAN_FILE) == plan
+
+    changed_queue = [{"name": "ga", "method_file": "new.json"},
+                     {"name": "AB", "method_file": "baseline.json"}]
+    changed = d.instrument_plan(plan, changed_queue, str(tmp_path / "next"))
+    assert [Path(row["file_path"]).name for row in changed["runs"]] == ["ga.raw", "AB.raw"]
+    assert changed["runs"][0]["sample_id"] == "GA"
+    assert changed["runs"][0]["condition"] == "glucose"
+    assert changed["runs"][1]["sample_id"] == ""
+    assert Path(changed["runs"][0]["file_path"]).parent == tmp_path / "next"
+    assert plan["runs"][0]["sample_id"] == "AA"
+
+
+@pytest.mark.parametrize("names", [["AA", "aa"], ["../AA"], [""], ["AA.raw"]])
+def test_instrument_design_rejects_invalid_queue(tmp_path, names):
+    queue = [{"name": name, "method_file": "baseline.json"} for name in names]
+    with pytest.raises(ValueError):
+        d.instrument_plan({"runs": [], "contrasts": []}, queue, str(tmp_path))
+
+
+def test_instrument_design_preserves_explicit_contrasts(tmp_path):
+    queue = [{"name": name, "method_file": "baseline.json"}
+             for name in ("AA", "AB", "GA", "GB")]
+    plan = d.instrument_plan({"runs": [], "contrasts": []}, queue, str(tmp_path))
+    plan["runs"] = d.apply_ecoli_preset(plan["runs"])
+    plan["contrasts"] = [{"contrast_id": "glucose_vs_acetate",
+                         "condition_a": "glucose", "condition_b": "acetate"}]
+    reordered = d.instrument_plan(plan, list(reversed(queue)), str(tmp_path))
+    assert d.validated_plan(reordered, check_files=False)["contrasts"] == plan["contrasts"]
+    reduced = d.instrument_plan(plan, queue[:2], str(tmp_path))
+    with pytest.raises(ValueError, match="represented"):
+        d.validated_plan(reduced, check_files=False)
