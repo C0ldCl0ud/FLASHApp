@@ -9,17 +9,27 @@ import streamlit as st
 from src import flashida_tdp as tdp
 
 
-def render_settings(workspace, simulation_params, disabled):
+def render_settings(workspace, simulation_params, disabled, *, requested_mode=None, proposal=False):
     s = tdp.load_settings(workspace, simulation_params)
-    token = hashlib.sha256(str(workspace).encode()).hexdigest()[:10]
+    token = hashlib.sha256(str(Path(workspace).resolve()).encode()).hexdigest()[:10]
+    rt = f"{s['rt-min-minutes']:g}–{s['rt-max-minutes']:g} min" if s["rt-filter-enabled"] else "full RT range"
+    st.caption(f"Saved: {s['min-mass-da']:g} Da · charge {s['min-charge']} · {rt} · "
+               f"Qscore ≥ {s['min-qscore']:g} · top {100*s['top-fraction']:g}% · "
+               f"{s['rt-alignment']} alignment · {s['execution-mode']}")
     with st.expander("TDP analysis settings", expanded=False):
         st.caption("Shared for instrument and simulation. Save changes before starting acquisition or analysis.")
         with st.form(f"tdp-settings-{token}", clear_on_submit=False):
-            modes = ["acquisition-and-analysis", "acquisition-only"]
-            s["execution-mode"] = st.radio("After a successful full MS1 experiment", modes,
-                index=modes.index(s["execution-mode"]), format_func=lambda x: {
-                    "acquisition-and-analysis": "Automatically run TDP analysis",
-                    "acquisition-only": "Acquisition only"}[x], disabled=disabled)
+            if requested_mode is not None and not proposal:
+                s["execution-mode"] = requested_mode
+                st.caption("Execution mode follows the workflow selected above; save to apply.")
+            elif proposal:
+                st.caption("Design proposal: the existing executable workflow mode is not changed.")
+            else:
+                modes = ["acquisition-and-analysis", "acquisition-only"]
+                s["execution-mode"] = st.radio("After a successful full MS1 experiment", modes,
+                    index=modes.index(s["execution-mode"]), format_func=lambda x: {
+                        "acquisition-and-analysis": "Automatically run TDP analysis",
+                        "acquisition-only": "Acquisition only"}[x], disabled=disabled)
             s["wsl-project"] = st.text_input("WSL thesis checkout", value=s["wsl-project"], disabled=disabled)
             s["wsl-environment"] = st.text_input("WSL conda environment", value=s["wsl-environment"], disabled=disabled)
             st.markdown("**FAIMS and deconvolution**")
@@ -67,14 +77,14 @@ def render_settings(workspace, simulation_params, disabled):
 
 
 @st.fragment(run_every="2s")
-def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was_analysis_running):
+def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was_analysis_running, *, record=None, busy=False):
     running = wf.get_workflow_status()["running"]
     analysis_running = analysis_wf.get_workflow_status()["running"]
     if running != was_running or analysis_running != was_analysis_running:
         st.rerun()
     root = Path(wf.workflow_dir)
     st.subheader("TDP analysis")
-    records = tdp.eligible_records(root)
+    records = [record] if record is not None and record.get("experiment_id") in {r["experiment_id"] for r in tdp.eligible_records(root)} else ([] if record is not None else tdp.eligible_records(root))
     if not records:
         st.caption("Complete a full managed acquisition before running analysis.")
         if analysis_running and st.button("Stop TDP analysis", key=f"tdp-stop-{root}"):
@@ -86,7 +96,10 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
     requested = active.get("record", {}).get("experiment_id")
     if running:
         requested = tdp.read_json(root / "active-analysis.json").get("experiment_id") or tdp.read_json(root / "experiment-state.json").get("experiment_id")
-    if requested in ids:
+    if record is not None:
+        selected = record["experiment_id"]
+        st.caption(f"Experiment {selected[:8]}")
+    elif requested in ids:
         selected = requested
         st.caption(f"Analyzing experiment {selected[:8]}")
     else:
@@ -101,7 +114,7 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
                 st.error(str(exc))
             else:
                 st.rerun()
-    elif not running and st.button("Run / rerun analysis only", key=f"tdp-rerun-{root}"):
+    elif not running and st.button("Run / rerun analysis only", key=f"tdp-rerun-{root}", disabled=busy):
         try:
             acquisition.start_analysis(source, selected)
         except (ValueError, OSError) as exc:
@@ -149,10 +162,7 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
             st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
                                key=f"tdp-download-{folder}-{file.name}")
         from src.render.flashida_comparison import render_comparison
-        render_comparison(ids[selected], folder, disabled=running or analysis_running)
-        from src.render.flashida_ms2 import render_targeted_panel
-        render_targeted_panel(ids[selected], folder, acquisition, disabled=running or analysis_running,
-                              instrument=source == "instrument")
+        render_comparison(ids[selected], folder, disabled=busy or running or analysis_running)
     elif state in ("failed", "cancelled", "interrupted"):
         st.warning(report.get("error", "Analysis did not complete successfully."))
     for file in (folder / "analysis-manifest.json", folder / "experimental_design" / "design.tsv",
