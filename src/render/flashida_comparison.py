@@ -4,6 +4,7 @@ import csv
 from itertools import islice
 
 import streamlit as st
+import pandas as pd
 
 from src.flashida_comparison_experiment import compare_experiment
 from src.flashida_tdp import read_json
@@ -46,7 +47,9 @@ def render_comparison(record, analysis, *, disabled=False):
     c.metric("Confirmed coverage (lower bound)", f"{coverage:.1%}" if coverage is not None else "N/A")
     st.caption("Unannotated or unmeasured CVs are excluded. Tentative and ambiguous matches are not confirmed coverage.")
     if report.get("target_status"):
-        st.bar_chart(report["target_status"], horizontal=True)
+        st.bar_chart(pd.DataFrame([{"Status": status, "Targets": count}
+                                   for status, count in report["target_status"].items()]),
+                     x="Status", y="Targets")
     st.dataframe([{"Selection reason": reason, **values} for reason, values in report["by_reason"].items()],
                  hide_index=True)
     table = []
