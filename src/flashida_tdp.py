@@ -98,8 +98,10 @@ def eligible_records(root):
 
 
 def analysis_dirs(root, experiment_id):
-    root = Path(root) / "analysis" / experiment_id
-    return sorted((p for p in root.iterdir() if p.is_dir()),
+    # The worker publishes an absolute active-analysis pointer. Return the
+    # same canonical paths even when the Streamlit workspace is relative.
+    root = Path(root).resolve() / "analysis" / experiment_id
+    return sorted((p.resolve() for p in root.iterdir() if p.is_dir()),
                   key=lambda p: p.stat().st_mtime_ns, reverse=True) if root.is_dir() else []
 
 
