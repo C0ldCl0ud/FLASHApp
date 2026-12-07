@@ -1,10 +1,12 @@
 """Simulation source selection; persisted plan is the only queue authority."""
 from pathlib import Path
 import hashlib
+import json
 
 import streamlit as st
 
 from src import flashida_experiment as design
+from src.flashida_simulation import write_json
 from src.render.flashida_design import render_design_editor
 from src.workflow.file_lock import file_lock
 
@@ -29,12 +31,25 @@ def render_source_queue(root, running, suggested, *, browse=None):
                "Save any pending design edits before adding more files.")
     if not running:
         folder_key = f"flashida-sim-folder-{token}"
-        # On older Streamlit versions a changing value= alters widget identity,
-        # even with a key. Seed once, rather than passing a changing default
-        # derived from the simulator configuration below this editor.
-        if folder_key not in st.session_state:
-            st.session_state[folder_key] = str(suggested)
-        folder = st.text_input("Look for RAW/mzML files in a local folder", key=folder_key)
+        # A browser folder is a user preference, not transient widget state.
+        preference = root / "source-folder.json"
+        try:
+            saved_folder = json.loads(preference.read_text(encoding="utf-8"))["folder"]
+            if not isinstance(saved_folder, str):
+                raise ValueError("Invalid saved folder")
+        except (OSError, ValueError, KeyError, TypeError):
+            parents = {str(Path(r["file_path"]).parent) for r in plan["runs"]}
+            saved_folder = next(iter(parents)) if len(parents) == 1 else str(suggested)
+
+        def remember_folder():
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                write_json(preference, {"folder": st.session_state[folder_key]})
+            except OSError as exc:
+                st.error(f"Could not save RAW browser folder: {exc}")
+
+        folder = st.text_input("Look for RAW/mzML files in a local folder",
+                               value=saved_folder, key=folder_key, on_change=remember_folder)
         available = []
         if Path(folder).is_dir():
             try:
