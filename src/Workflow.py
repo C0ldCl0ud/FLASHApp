@@ -962,7 +962,10 @@ class IdaWorkflow(WorkflowManager):
         except ValueError as exc:
             self.logger.log(f"ERROR: {exc}")
             return False
-        return controller.execute(lambda progress: self._acquire(params, runs, progress, managed))
+        from src.flashida_tdp import maybe_analyze, worker_settings
+        settings = worker_settings(self.workflow_dir)
+        acquired = controller.execute(lambda progress: self._acquire(params, runs, progress, managed))
+        return maybe_analyze(self, acquired, settings)
 
     def _acquire(self, params, runs, progress, managed) -> bool:
         from src import flashida_folder, flashida_method
@@ -1161,5 +1164,21 @@ class FlashidaSimulationWorkflow(WorkflowManager):
 
     def execution(self) -> bool:
         from src.flashida_simulation import execute_batch
-        return execute_batch(self.parameter_manager.get_parameters_from_json(),
-                             self.workflow_dir, self.logger)
+        from src.flashida_tdp import maybe_analyze, worker_settings
+        settings = worker_settings(self.workflow_dir)
+        acquired = execute_batch(self.parameter_manager.get_parameters_from_json(),
+                                 self.workflow_dir, self.logger)
+        return maybe_analyze(self, acquired, settings)
+
+
+class TDPAnalysisWorkflow(WorkflowManager):
+    """Analysis-only worker; acquisition is not replayed or restarted."""
+    share_cache = False
+
+    def __init__(self):
+        super().__init__("FLASHIda TDP analysis", st.session_state["workspace"])
+        self.tool_name = "FLASHIda TDP analysis"
+
+    def execution(self) -> bool:
+        from src.flashida_tdp import execute_request
+        return execute_request(self)
