@@ -306,6 +306,60 @@ def match(targets, decisions, *, ppm=DEFAULT_PPM, rt_margin_seconds=DEFAULT_RT_M
     return summary, detail, target_rows
 
 
+def precursor_groups(decisions, command_rows, *, ppm, span_seconds=30.):
+    """Native IDs where available; otherwise descriptive mass/CV/RT groups.
+
+    Replay lacks a stable precursor ID. Anchor each inferred group to its
+    first command (mass and RT), not a transitive chain. This is a descriptive
+    deduplication heuristic, not evidence that two proteoforms are identical.
+    Legacy m/z-only commands cannot be assigned a confirmed precursor group.
+    """
+    groups = {}
+    inferred = defaultdict(list)
+    ungrouped = 0
+    for d, row in sorted(zip(decisions, command_rows), key=lambda pair: (
+            pair[0].cv is None, pair[0].cv or 0, pair[0].rt is None, pair[0].rt or 0,
+            pair[0].mass or 0, pair[0].id)):
+        if row["status"] in ("outside_analysis_rt_range", "not_evaluable"):
+            ungrouped += 1
+            continue
+        if d.precursor_id:
+            key = ("native", d.cv, d.precursor_id)
+        elif d.mass_basis == "native_mass" and d.mass is not None and d.rt is not None and d.cv is not None:
+            # Since the observations are RT-sorted, expire old anchors.
+            active = [g for g in inferred[d.cv] if d.rt - g[1] <= span_seconds / 60]
+            inferred[d.cv] = active
+            possible = [g for g in active if abs(d.mass - g[0]) / g[0] * 1e6 <= ppm]
+            if len(possible) > 1:
+                ungrouped += 1
+                continue
+            if possible:
+                key = possible[0][2]
+            else:
+                key = ("inferred", d.cv, f"group_{len(groups)+1}")
+                inferred[d.cv].append((d.mass, d.rt, key))
+        else:
+            ungrouped += 1
+            continue
+        groups.setdefault(key, []).append((d, row))
+    result = []
+    for (basis, cv, gid), entries in groups.items():
+        statuses = {row["status"] for _, row in entries}
+        hits = {row["candidate_target_ids"] for _, row in entries if row["status"] == "matched"}
+        status = ("ambiguous" if "ambiguous" in statuses or len(hits) > 1 else
+                  "shared" if hits else "ida_only" if statuses == {"ida_only_command"} else "unresolved")
+        valid_mass = [d.mass for d, _ in entries if d.mass_basis == "native_mass" and d.mass is not None]
+        valid_rt = [d.rt for d, _ in entries if d.rt is not None]
+        result.append({"group_id": gid, "group_basis": basis, "cv": cv,
+                       "first_neutral_mass": valid_mass[0] if valid_mass else None,
+                       "rt_start_min": min(valid_rt) if valid_rt else None,
+                       "rt_end_min": max(valid_rt) if valid_rt else None,
+                       "ms2_commands": len(entries), "status": status,
+                       "matched_target_ids": ";".join(sorted(hits)),
+                       "tracking_ids": ";".join(d.id for d, _ in entries)})
+    return result, ungrouped
+
+
 def fingerprint(path):
     path = Path(path)
     return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -321,6 +375,8 @@ def write_table(path, data, fields):
 COMMAND_FIELDS = ("tracking_id", "precursor_id", "neutral_mass", "precursor_mz", "charge", "rt_min", "cv",
                   "mass_basis", "rt_basis", "acquired_ms2", "logged_identification", "status",
                   "candidate_target_ids", "candidate_charges", "candidate_mass_errors_ppm")
+GROUP_FIELDS = ("group_id", "group_basis", "cv", "first_neutral_mass", "rt_start_min", "rt_end_min",
+                "ms2_commands", "status", "matched_target_ids", "tracking_ids")
 TARGET_FIELDS = ("target_id", "mass", "rt_start", "rt_end", "cv", "charge", "reason", "status",
                  "matched_acquired_ms2", "matched_logged_identification")
 
@@ -344,7 +400,12 @@ def compare(inclusion, log, out, *, source, measured_cvs=None, ppm=DEFAULT_PPM,
                                            "max_hypothesis_charge": max_charge, "analysis_rt_range_min": rt_range},
                    measured_cvs=sorted(measured_cvs) if measured_cvs is not None else None,
                    inputs=[fingerprint(p) for p in [inclusion, *inputs]])
+    groups, ungrouped = precursor_groups(decisions, detail, ppm=ppm)
+    summary["precursor_groups"] = {"inferred_rt_span_seconds": 30., "ungrouped_commands": ungrouped,
+                                  "by_basis": {basis: dict(Counter(g["status"] for g in groups if g["group_basis"] == basis))
+                                               for basis in ("native", "inferred")}}
     out.mkdir(parents=True, exist_ok=False)
+    write_table(out / "ida_precursor_groups.tsv", groups, GROUP_FIELDS)
     write_table(out / "command_matches.tsv", detail, COMMAND_FIELDS)
     write_table(out / "target_coverage.tsv", target_rows, TARGET_FIELDS)
     (out / "comparison_summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n", encoding="utf-8")
