@@ -116,3 +116,57 @@ def test_cancel_status_and_marker(tmp_path):
     assert tdp.analysis_status(folder)["state"] == "cancelled"
     tdp.write_json(folder / "analysis-manifest.json", {"state": "complete"})
     assert tdp.analysis_status(folder)["state"] == "complete"
+
+
+def test_wsl_analysis_command_resolves_relative_workspace_before_cd(tmp_path, monkeypatch):
+    import shlex
+    app = tmp_path / "FLASHApp"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    thesis = tmp_path / "Thesis project"
+    thesis.mkdir()
+    (thesis / "tdp_ms1_workflow.py").touch()
+    workspace = Path("../workspaces-FLASHApp/Test workspace/analysis/attempt")
+    workspace.mkdir(parents=True)
+    job = workspace / "analysis-job.json"
+    job.touch()
+    settings = dict(tdp.DEFAULT_SETTINGS, **{"wsl-project": str(thesis)})
+    with patch.object(tdp, "is_wsl", return_value=True):
+        cmd = tdp.command_for_analysis(settings, job, workspace)
+    assert cmd[:2] == ["bash", "-lc"]
+    assert "cd " + shlex.quote(str(thesis)) in cmd[-1]
+    assert "--job " + shlex.quote(str(job.resolve())) in cmd[-1]
+    assert "--out " + shlex.quote(str(workspace.resolve())) in cmd[-1]
+
+
+def test_wsl_analysis_runs_from_relative_workspace_with_real_command_builder(tmp_path, monkeypatch):
+    app = tmp_path / "FLASHApp"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    wf = Workflow(Path("simulation"))
+    record = completed(wf, tmp_path)
+    thesis = tmp_path / "Thesis project"
+    thesis.mkdir()
+    (thesis / "tdp_ms1_workflow.py").touch()
+    settings = dict(tdp.DEFAULT_SETTINGS, **{"wsl-project": str(thesis)})
+
+    def execute(command):
+        import shlex
+        argv = shlex.split(command[-1])
+        out = Path(argv[argv.index("--out") + 1])
+        job = Path(argv[argv.index("--job") + 1])
+        assert out.is_absolute() and job.is_absolute()
+        assert job.is_file()
+        assert out == job.parent
+        pointer = tdp.read_json(wf.workflow_dir / "active-analysis.json")
+        assert Path(pointer["folder"]) == out
+        (out / "inclusion_list").mkdir()
+        (out / "inclusion_list" / "inclusion_list.tsv").write_text("mass\\n")
+        tdp.write_json(out / "analysis-manifest.json", {"state": "complete"})
+        return True
+
+    wf.run_command = execute
+    with patch.object(tdp, "is_wsl", return_value=True):
+        assert tdp.run_analysis(wf, record, settings)
+    assert tdp.eligible_records(wf.workflow_dir)[0]["experiment_id"] == record["experiment_id"]
+    assert len(tdp.analysis_dirs(wf.workflow_dir, record["experiment_id"])) == 1
