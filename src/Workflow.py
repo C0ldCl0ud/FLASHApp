@@ -937,10 +937,36 @@ class IdaWorkflow(WorkflowManager):
             reactive=True,
         )
 
+        self.ui.input_widget(
+            key="managed-experiment", name="Managed MS1 experiment", default=False,
+            widget_type="checkbox", reactive=True,
+            help="Require a saved biological design and finish after the planned runs. "
+                 "Leave unchecked for the existing continuous IDA watcher.",
+        )
+
     def execution(self) -> bool:
-        from src import flashida_folder, flashida_method
+        from src import flashida_method, flashida_experiment as design
+        from src.flashida_controller import ExperimentController
 
         params = self.parameter_manager.get_parameters_from_json()
+        runs = flashida_method.load_runs(self.workflow_dir)
+        managed = params.get("managed-experiment") is True
+        saved = design.load_plan(self.workflow_dir, filename=design.INSTRUMENT_PLAN_FILE)
+        try:
+            plan = design.instrument_plan(saved, runs, str(params.get("raw-files") or ""))
+            if managed:
+                if plan != saved:
+                    raise ValueError("Save the current instrument acquisition design first.")
+                plan = design.validated_plan(plan, check_files=False)
+            controller = ExperimentController(self.workflow_dir, "instrument", plan, managed=managed)
+        except ValueError as exc:
+            self.logger.log(f"ERROR: {exc}")
+            return False
+        return controller.execute(lambda progress: self._acquire(params, runs, progress, managed))
+
+    def _acquire(self, params, runs, progress, managed) -> bool:
+        from src import flashida_folder, flashida_method
+
         folder = str(params.get('method-folder') or '').strip()
 
         exe = Path(str(params.get('executable') or '').strip())
@@ -955,7 +981,6 @@ class IdaWorkflow(WorkflowManager):
             self.logger.log(f"Raw file folder '{raw_dir}' is not a folder.")
             return False
 
-        runs = flashida_method.load_runs(self.workflow_dir)
         if not runs:
             self.logger.log('Add the runs to acquire to the table first.')
             return False
@@ -1021,6 +1046,11 @@ class IdaWorkflow(WorkflowManager):
             if name.casefold() in methods:
                 self.logger.log(f"'{name}.raw' is already in the folder: FLASHIda is not started for it.")
                 state[methods[name.casefold()][0]] = {'state': 'skipped'}
+                progress.update_run(name + '.raw', 'skipped', reason='RAW file existed before start')
+        if managed and any(row['state'] == 'skipped' for row in state.values()):
+            flashida.write_status(self.workflow_dir, status)
+            self.logger.log('ERROR: Managed experiments require fresh RAW filenames; existing files were skipped.')
+            return False
 
         sequence_key = None
         self.logger.log(f"Watching '{raw_dir}' for the newest sequence and new raw files...")
@@ -1072,6 +1102,7 @@ class IdaWorkflow(WorkflowManager):
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
                 )
+                progress.update_run(run_name + '.raw', 'running', method_path=str(method_path))
                 state[run_name] = {'state': 'running', 'since': time.time()}
                 flashida.write_status(self.workflow_dir, status)
                 done = self.executor.run_command(
@@ -1081,7 +1112,13 @@ class IdaWorkflow(WorkflowManager):
                 state[run_name] = {'state': 'done' if done else 'failed',
                                    'since': state[run_name]['since'], 'ended': time.time()}
                 flashida.write_status(self.workflow_dir, status)
+                progress.update_run(run_name + '.raw', 'complete' if done else 'failed',
+                                    raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir))
                 self.logger.log(f"FLASHIda {'finished' if done else 'failed'} for '{name}.raw'.")
+                if managed and not done:
+                    return False
+            if managed and progress.all_terminal:
+                return all(row['state'] == 'done' for row in state.values())
             time.sleep(self.poll_interval)
 
 
