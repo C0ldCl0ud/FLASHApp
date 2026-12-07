@@ -6,13 +6,14 @@ from src.workflow.file_lock import file_lock
 
 
 class AcquisitionSession:
-    def __init__(self, instrument, simulation, analysis=None):
+    def __init__(self, instrument, simulation, analysis=None, targeted=None):
         self.backends = {"instrument": instrument, "simulation": simulation}
         self.analysis = analysis
+        self.targeted = targeted
         self.lock = Path(instrument.workflow_dir).parent / ".locks" / "flashida-acquisition.lock"
 
     def _ensure_idle(self):
-        workflows = list(self.backends.values()) + ([self.analysis] if self.analysis is not None else [])
+        workflows = list(self.backends.values()) + [w for w in (self.analysis, self.targeted) if w is not None]
         if any(wf.get_workflow_status()["running"] for wf in workflows):
             raise ValueError("An acquisition or analysis is already running in this workspace.")
 
@@ -46,6 +47,48 @@ class AcquisitionSession:
             settings = load_settings(owner.workflow_dir.parent, self.backends["simulation"].parameter_manager.get_parameters_from_json())
             write_json(Path(self.analysis.workflow_dir) / REQUEST_FILE, {"record": records[0], "settings": settings})
             self.analysis.start_workflow()
+
+    def start_targeted(self, folder, approved_sha):
+        from src.flashida_ms2 import preflight, REQUEST_FILE, BUNDLE_FILE, digest
+        from src.flashida_simulation import write_json
+        if self.targeted is None:
+            raise ValueError("Targeted MS2 backend is unavailable")
+        with file_lock(self.lock, blocking=False):
+            self._ensure_idle()
+            folder = Path(folder).resolve()
+            if digest(folder / BUNDLE_FILE) != approved_sha:
+                raise ValueError("Reviewed bundle changed; review it again")
+            # Only bundles prepared under this workspace's completed M1 analyses
+            # may be launched, not arbitrary uploaded method JSON.
+            from src.flashida_tdp import eligible_records, analysis_dirs
+            candidates = [attempt.resolve() / "targeted_ms2"
+                          for backend in self.backends.values()
+                          for record in eligible_records(backend.workflow_dir)
+                          for attempt in analysis_dirs(backend.workflow_dir, record["experiment_id"])]
+            if folder.parent not in candidates:
+                raise ValueError("MS2 bundle is not associated with a completed experiment in this workspace")
+            request = preflight(folder, self.backends["instrument"].parameter_manager.get_parameters_from_json())
+            if request["bundle_sha256"] != approved_sha:
+                raise ValueError("Bundle changed during preflight")
+            write_json(Path(self.targeted.workflow_dir) / REQUEST_FILE, request)
+            self.targeted.start_workflow()
+
+    def stop_targeted(self):
+        with file_lock(self.lock, blocking=False):
+            if self.targeted is None or not self.targeted.get_workflow_status()["running"]:
+                return False
+            from src.flashida_ms2 import REQUEST_FILE, read_json
+            from src.flashida_simulation import write_json
+            request = read_json(Path(self.targeted.workflow_dir) / REQUEST_FILE)
+            stopped = self.targeted.stop_workflow()
+            if stopped:
+                result = Path(request["folder"]) / "acquisition-result.json"
+                if result.is_file():
+                    report = read_json(result)
+                    if report["state"] == "running":
+                        report.update(state="cancelled", error="Stopped by operator; verify instrument and Xcalibur separately")
+                        write_json(result, report)
+            return stopped
 
     def stop_analysis(self):
         from src.flashida_tdp import request_cancel
