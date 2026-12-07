@@ -16,6 +16,7 @@ import sys
 from src.flashida_simulation import write_json
 
 PLAN_FILE = "simulation-plan.json"
+INSTRUMENT_PLAN_FILE = "acquisition-plan.json"
 SOURCE_COLUMNS = ("file_path", "sample_id", "condition",
                   "biological_replicate", "faims_cv")
 CONTRAST_COLUMNS = ("contrast_id", "condition_a", "condition_b")
@@ -23,9 +24,9 @@ _SAFE_CONTRAST = re.compile(r"^[A-Za-z0-9_-]+$")
 _ECOLI = re.compile(r"(?:^|[_-])([AG])([ABCD])$", re.IGNORECASE)
 
 
-def load_plan(workflow_dir: Path) -> dict:
+def load_plan(workflow_dir: Path, *, filename: str = PLAN_FILE) -> dict:
     try:
-        value = json.loads((Path(workflow_dir) / PLAN_FILE).read_text(encoding="utf-8"))
+        value = json.loads((Path(workflow_dir) / filename).read_text(encoding="utf-8"))
         if isinstance(value, dict) and isinstance(value.get("runs"), list) and isinstance(value.get("contrasts"), list):
             return value
     except (OSError, ValueError):
@@ -33,10 +34,42 @@ def load_plan(workflow_dir: Path) -> dict:
     return {"runs": [], "contrasts": []}
 
 
-def save_plan(workflow_dir: Path, plan: dict) -> None:
+def save_plan(workflow_dir: Path, plan: dict, *, filename: str = PLAN_FILE) -> None:
     root = Path(workflow_dir)
     root.mkdir(parents=True, exist_ok=True)
-    write_json(root / PLAN_FILE, {"runs": plan["runs"], "contrasts": plan["contrasts"]})
+    write_json(root / filename, {"runs": plan["runs"], "contrasts": plan["contrasts"]})
+
+
+
+def instrument_plan(plan: dict, queue: list[dict], raw_dir: str) -> dict:
+    """Project the existing instrument queue onto the shared design schema.
+
+    Preserve metadata only for the same (case-insensitive) RAW filename.
+    Changing the output folder does not change the acquisition identity.
+    Newly named runs start blank; removed runs do not appear in the result.
+    The instrument queue remains the authority for run names and methods.
+    """
+    from src.flashida_method import name_problem
+
+    if not raw_dir.strip():
+        raise ValueError("Set the instrument RAW file folder first.")
+    folder = Path(raw_dir).expanduser().absolute()
+    previous = {Path(str(row.get("file_path", ""))).name.casefold(): row
+                for row in plan["runs"]}
+    names = []
+    rows = []
+    for run in queue:
+        name = str(run.get("name") or "").strip()
+        problem = name_problem(name, names)
+        if problem or name in (".", ".."):
+            raise ValueError(f"Run {name!r}: {problem or 'Invalid RAW file name.'}")
+        names.append(name)
+        path = folder / (name + ".raw")
+        old = previous.get(path.name.casefold(), {})
+        row = {field: str(old.get(field) or "") for field in SOURCE_COLUMNS}
+        row["file_path"] = str(path)
+        rows.append(row)
+    return {"runs": rows, "contrasts": [dict(row) for row in plan["contrasts"]]}
 
 
 def new_source(path: str | Path) -> dict:
@@ -78,7 +111,7 @@ def apply_ecoli_preset(rows: list[dict]) -> list[dict]:
 
 def validated_plan(plan: dict, *, check_files: bool = True) -> dict:
     if not isinstance(plan, dict):
-        raise ValueError("Simulation plan must be an object.")
+        raise ValueError("Acquisition plan must be an object.")
     original = plan.get("runs", [])
     if not original:
         raise ValueError("Add at least one MS1 RAW/mzML file.")
