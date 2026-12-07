@@ -203,3 +203,18 @@ def test_wsl_design_command_runs_inside_existing_wsl_conda(tmp_path):
     assert cmd[:2] == ["bash", "-lc"]
     assert "tdp_experiment_design init" in cmd[-1]
     assert "ecoli-aa-gd" in cmd[-1]
+
+
+def test_display_snapshot_handles_missing_and_temporarily_unreadable_files(tmp_path):
+    import errno
+    path = tmp_path / "consumer_status.json"
+    assert sim.read_display_bytes(path) is None
+    path.write_bytes(b'{"state":"running"}')
+    assert sim.read_display_bytes(path) == b'{"state":"running"}'
+    for failure in (FileNotFoundError(errno.ENOENT, "replaced"),
+                    OSError(errno.ENODATA, "No data available")):
+        with patch.object(Path, "read_bytes", side_effect=failure):
+            assert sim.read_display_bytes(path) is None
+    assert sim.read_display_bytes(path) == b'{"state":"running"}'
+    path.write_bytes(b"")
+    assert sim.read_display_bytes(path) == b""
