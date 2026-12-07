@@ -50,6 +50,13 @@ def render_comparison(record, analysis, *, disabled=False):
         st.bar_chart(pd.DataFrame([{"Status": status, "Targets": count}
                                    for status, count in report["target_status"].items()]),
                      x="Status", y="Targets")
+    if report.get("by_cv"):
+        st.dataframe([{"CV (V)": cv, **values} for cv, values in report["by_cv"].items()], hide_index=True)
+    modes = sorted({item.get("replay_mode") for item in report["acquisitions"] if item.get("replay_mode")})
+    if modes:
+        st.caption("Replay modes: " + ", ".join(modes))
+        if "recorded-cv" in modes:
+            st.info("Recorded-CV replay uses independent native state per voltage, not live adaptive cross-CV scheduling.")
     st.dataframe([{"Selection reason": reason, **values} for reason, values in report["by_reason"].items()],
                  hide_index=True)
     table = []
