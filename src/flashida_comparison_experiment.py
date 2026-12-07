@@ -92,6 +92,8 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
         raise ValueError("Comparison requires a full managed acquisition")
     inclusion = analysis / "inclusion_list" / "inclusion_list_details.tsv"
     targets = load_targets(inclusion)
+    settings = manifest.get("settings", {})
+    rt_range = (settings["rt-min-minutes"], settings["rt-max-minutes"]) if settings.get("rt-filter-enabled") else None
     out = analysis / "comparisons" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8])
     out.mkdir(parents=True)
     per_run, statuses, measured = [], defaultdict(set), set()
@@ -105,7 +107,7 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
             cvs = measured_cvs(analysis, run, method, record["source"])
             summary, coverage = compare(inclusion, log, out / key, source=record["source"],
                                         measured_cvs=cvs, ppm=ppm, rt_margin_seconds=rt_margin_seconds,
-                                        max_charge=max_charge)
+                                        max_charge=max_charge, rt_range=rt_range)
             entry.update(state="complete", summary=summary)
             commands.update(summary["command_status"])
             measured.update(cvs)
@@ -134,7 +136,7 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
     summary = {"experiment_id": record["experiment_id"], "source": record["source"],
                "state": "complete" if all(r["state"] == "complete" for r in per_run) else "partial",
                "settings": {"mass_tolerance_ppm": ppm, "extra_rt_margin_seconds": rt_margin_seconds,
-                            "max_hypothesis_charge": max_charge},
+                            "max_hypothesis_charge": max_charge, "analysis_rt_range_min": rt_range},
                "acquisitions": per_run, "command_status": dict(commands),
                "measured_cvs": sorted(measured), "inclusion_targets": len(targets),
                "eligible_targets": eligible, "matched_targets": counts["matched"],
