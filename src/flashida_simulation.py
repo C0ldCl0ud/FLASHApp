@@ -256,6 +256,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
             "condition": str(params.get("condition") or ""),
             "biological_replicate": str(params.get("biological-replicate") or ""),
             "experimental_design": str(params.get("experimental-design") or ""),
+            "experiment_id": str(params.get("experiment-id") or ""),
             "started_utc": datetime.now(timezone.utc).isoformat()}
     write_json(folder / "simulation.json", meta)
     producer = consumer = None
@@ -381,11 +382,13 @@ def _execute_batch(params, workflow_dir, logger, plan, progress):
                 "condition": row["condition"],
                 "biological-replicate": row["biological_replicate"],
                 "experimental-design": str(design_dir),
+                "experiment-id": progress.record["experiment_id"],
             })
             progress.update_run(row["file_path"], "running")
             before = set(list_runs(workflow_dir, params))
             success = execute(per_run, workflow_dir, logger)
-            created = [p for p in list_runs(workflow_dir, params) if p not in before]
+            created = [p for p in list_runs(workflow_dir, params) if p not in before
+                       and read_run(p).get("experiment_id") == progress.record["experiment_id"]]
             record["outcomes"].append({
                 "file_path": row["file_path"], "sample_id": row["sample_id"],
                 "condition": row["condition"],
