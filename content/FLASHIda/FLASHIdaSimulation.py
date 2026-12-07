@@ -28,7 +28,7 @@ def _edit_plan(wf, running: bool) -> dict:
 
     st.subheader("MS1 acquisition queue")
     st.caption("Choose the spectra to replay, then annotate **each acquisition** with "
-               "its sample ID, condition, biological replicate and FAIMS CV. "
+               "its sample ID, condition, biological replicate and optional replay CV filter. "
                "These annotations are saved in the same plan used for the downstream OpenMS design.")
 
     if not running:
@@ -108,10 +108,18 @@ def _show_results(wf):
         st.success("All selected MS1 scans acknowledged.")
         st.metric("MS2 requests (unfulfilled)", data.get("ms2_requests_unfulfilled", 0))
         st.json(data.get("commands_by_disposition", {}))
+        if data.get("replayed_cv_groups"):
+            st.caption("Replay mode: " + data["replay_mode"])
+            if not data.get("all_source_ms1"):
+                st.warning("Only a subset of the source MS1 scans was replayed.")
+            st.dataframe([{"CV (V)": item["cv"] if item["cv"] is not None else "Unannotated",
+                           "Acknowledged MS1": item["ms1_count"], "MS2 requests": item["ms2_requests"]}
+                          for item in data["replayed_cv_groups"]], hide_index=True)
     elif data.get("state") in ("failed", "cancelled"):
         st.error(data.get("error", "Simulation stopped."))
     for name in ("commands.tsv", "replay_log.tsv", "consumer_status.json",
-                 "simulation.json", "producer.log", "consumer.log", "method.json"):
+                 "simulation.json", "producer.log", "consumer.log", "method.json",
+                 "replay-plan.json", "replay-consumer.json"):
         file = folder / name
         if file.is_file():
             st.download_button("Download " + name, data=file.read_bytes(), file_name=name,
@@ -125,19 +133,22 @@ def render_simulation(wf, acquisition) -> None:
 
     plan = _edit_plan(wf, running)
     st.subheader("Simulator and FLASHIda method")
+    st.caption("Leave the CV filter blank to replay all recorded CVs in original scan order. "
+               "Recorded-CV mode uses independent native state per voltage; strict native-cycle "
+               "uses one shared scheduler and requires matching CV order.")
     with st.expander("Local simulator configuration", expanded=not running):
         if running:
             st.caption("The simulation is running; stop it to change these settings.")
             current = wf.parameter_manager.get_parameters_from_json()
             for field in ("simulator-executable", "simulation-method", "wsl-project",
-                          "wsl-environment", "scan-limit", "simulation-output-root"):
+                          "wsl-environment", "scan-limit", "simulation-output-root", "faims-replay-mode"):
                 st.text_input(field, str(current.get(field) or ""), disabled=True)
         else:
             wf.configure()
             wf.parameter_manager.save_parameters()
 
-    st.caption("The selected method currently uses baseline targeting (none). "
-               "A later milestone can compare these requests against inclusion-list targets.")
+    st.caption("Baseline targeting (none). Recorded-CV mode derives one effective method per observed voltage "
+               "and retains the original method. Neither mode creates MS2 spectra.")
     design_folder = Path(wf.workflow_dir) / "experimental_design"
     plan_file = design_folder / "simulation_plan.json"
     saved_design_matches = False
