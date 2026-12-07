@@ -48,7 +48,7 @@ class AcquisitionSession:
             write_json(Path(self.analysis.workflow_dir) / REQUEST_FILE, {"record": records[0], "settings": settings})
             self.analysis.start_workflow()
 
-    def start_targeted(self, folder, approved_sha):
+    def start_targeted(self, folder, approved_sha, approved_sequence_sha):
         from src.flashida_ms2 import preflight, REQUEST_FILE, BUNDLE_FILE, digest
         from src.flashida_simulation import write_json
         if self.targeted is None:
@@ -68,8 +68,8 @@ class AcquisitionSession:
             if folder.parent not in candidates:
                 raise ValueError("MS2 bundle is not associated with a completed experiment in this workspace")
             request = preflight(folder, self.backends["instrument"].parameter_manager.get_parameters_from_json())
-            if request["bundle_sha256"] != approved_sha:
-                raise ValueError("Bundle changed during preflight")
+            if request["bundle_sha256"] != approved_sha or request["sequence_sha256"] != approved_sequence_sha:
+                raise ValueError("Bundle or sequence changed after review")
             write_json(Path(self.targeted.workflow_dir) / REQUEST_FILE, request)
             self.targeted.start_workflow()
 
