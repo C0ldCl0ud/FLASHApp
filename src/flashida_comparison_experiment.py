@@ -64,15 +64,19 @@ def measured_cvs(analysis, run, method, source):
            if r["processing_status"] == "complete" and r["cv_volts"]}
     cvs.discard(None)
     if source == "simulation":
-        # v1 replays a single configured CV, even if M1 processes the entire RAW.
-        configured = (method.get("faims") or {}).get("cv_values", [])
-        if not isinstance(configured, list):
-            raise ValueError("Unsupported simulator method FAIMS configuration")
-        observed = {cv_key(cv) for cv in configured}
-        if None in observed:
-            raise ValueError("Invalid simulator method CV")
-        if len(observed) > 1:
-            raise ValueError("Multi-CV native replay requires M3 validation")
+        folder = Path(run["directory"])
+        if (folder / "replay-plan.json").is_file():
+            from src.flashida_simulation import verified_replay
+            audit = verified_replay(folder)
+            observed = {cv_key(g["cv"]) for g in audit["replayed_cv_groups"] if g["cv"] is not None}
+        else:
+            # Historical single-CV logs have no M3 audit.
+            configured = (method.get("faims") or {}).get("cv_values", [])
+            if not isinstance(configured, list):
+                raise ValueError("Unsupported simulator method FAIMS configuration")
+            observed = {cv_key(cv) for cv in configured}
+            if None in observed or len(observed) > 1:
+                raise ValueError("Unaudited multi-CV legacy replay is not comparable")
         cvs &= observed
     else:
         configured = (method.get("faims") or {}).get("cv_values", [])
@@ -108,6 +112,10 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
             summary, coverage = compare(inclusion, log, out / key, source=record["source"],
                                         measured_cvs=cvs, ppm=ppm, rt_margin_seconds=rt_margin_seconds,
                                         max_charge=max_charge, rt_range=rt_range)
+            if record["source"] == "simulation":
+                meta = read_json(Path(run["directory"]) / "simulation.json")
+                entry["replay_mode"] = meta.get("replay_mode", "legacy-single-cv")
+                entry["all_source_ms1"] = meta.get("all_source_ms1")
             entry.update(state="complete", summary=summary)
             commands.update(summary["command_status"])
             measured.update(cvs)
@@ -118,12 +126,14 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
         per_run.append(entry)
     # Union of unique inclusion targets across eligible runs, never sum of per-run hits.
     by_reason = defaultdict(Counter)
+    by_cv = defaultdict(Counter)
     counts = Counter()
     aggregate = []
     for target in targets:
         observed = statuses[target.id]
         status = next((s for s in ("matched", "ambiguous", "tentative_mz", "not_matched") if s in observed), "not_evaluable")
         counts[status] += 1
+        by_cv[str(target.cv) if target.cv is not None else "unannotated"][status] += 1
         for reason in target.reasons:
             by_reason[reason][status] += 1
         aggregate.append({"target_id": target.id, "mass": target.mass, "cv": target.cv,
@@ -142,6 +152,7 @@ def compare_experiment(record, analysis, *, ppm=10., rt_margin_seconds=0., max_c
                "eligible_targets": eligible, "matched_targets": counts["matched"],
                "target_status": dict(counts),
                "confirmed_coverage_lower_bound": counts["matched"] / eligible if eligible else None,
+               "by_cv": {cv: dict(values) for cv, values in by_cv.items()},
                "by_reason": {reason: dict(values) for reason, values in by_reason.items()}}
     from src.flashida_simulation import write_json
     write_json(out / "comparison_summary.json", summary)
