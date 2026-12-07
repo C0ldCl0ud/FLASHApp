@@ -26,14 +26,20 @@ sim_params = sim_wf.parameter_manager.get_parameters_from_json()
 
 st.title("FLASHIda acquisition")
 st.caption("Configure one experiment from top to bottom. Inspect historical experiments on Results.")
-mode_key = "flashida-acquisition-source"
+mode_key = "flashida-acquisition-source-radio"
+preference_key = "flashida-last-acquisition-source"
 active = active_source(acquisition, states)
 if active:
     # Render a separate read-only label rather than mutating the source widget.
     source = active
+    st.session_state[preference_key] = source.title()
     st.caption(f"Acquisition source: {source.title()} (locked during execution)")
 else:
-    mode = st.radio("Acquisition source", ["Instrument", "Simulation"], horizontal=True, key=mode_key)
+    modes = ["Instrument", "Simulation"]
+    previous_mode = st.session_state.get(preference_key, st.session_state.get("flashida-acquisition-source", "Instrument"))
+    mode = st.radio("Acquisition source", modes, horizontal=True, key=mode_key,
+                    index=modes.index(previous_mode) if previous_mode in modes else 0)
+    st.session_state[preference_key] = mode
     source = mode.lower()
 goal = workflow_choice(workspace, tdp.load_settings(workspace, sim_params), disabled=busy)
 
