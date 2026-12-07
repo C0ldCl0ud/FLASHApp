@@ -162,6 +162,13 @@ def run_analysis(workflow, record, settings, *, owner_root=None):
             raise RuntimeError("TDP analysis failed or did not publish its expected result. See the analysis manifest and logs.")
         launch["state"] = "complete"
         write_json(folder / "launch.json", launch)
+        # M2 is an evaluation artifact, not a prerequisite for successful M1.
+        try:
+            from src.flashida_comparison_experiment import compare_experiment
+            comparison, summary = compare_experiment(record, folder)
+            workflow.logger.log(f"IDA target comparison {summary['state']}: {comparison}")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            workflow.logger.log(f"WARNING: IDA target comparison unavailable: {exc}")
         return True
     except Exception as exc:
         launch.update(state="failed", error=str(exc))
