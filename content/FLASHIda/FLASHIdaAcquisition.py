@@ -15,9 +15,12 @@ if not flashida.available():
 from src.Workflow import IdaWorkflow, FlashidaSimulationWorkflow  # noqa: E402
 from src.render import ida_runs  # noqa: E402
 from src.render.flashida_design import render_design_editor  # noqa: E402
+from src.render.flashida_progress import render_experiment_progress  # noqa: E402
+from src.flashida_acquisition import AcquisitionSession  # noqa: E402
 
 wf = IdaWorkflow()
 sim_wf = FlashidaSimulationWorkflow()
+acquisition = AcquisitionSession(wf, sim_wf)
 running = wf.get_workflow_status()['running']
 sim_running = sim_wf.get_workflow_status()['running']
 wf_params = wf.parameter_manager.get_parameters_from_json()
@@ -36,11 +39,13 @@ mode = st.segmented_control(
 )
 if mode == 'Simulation':
     from content.FLASHIda.FLASHIdaSimulation import render_simulation
-    render_simulation()
+    render_experiment_progress(sim_wf, sim_running)
+    render_simulation(sim_wf, acquisition)
     save_params(params)
     st.stop()
 
 st.caption('Instrument mode · runs on the instrument PC and watches incoming RAW files')
+render_experiment_progress(wf, running)
 
 configured = all(str(wf_params.get(k) or '').strip() for k in ('executable', 'raw-files', 'method-folder'))
 with st.expander('Instrument PC', expanded=not configured and not running):
@@ -72,6 +77,7 @@ def start_bar() -> None:
         st.rerun()
     # Keep the instrument run queue authoritative. A fragment rerun after a
     # name/method edit also refreshes this projection before the start bar.
+    plan = None
     saved = design.load_plan(wf.workflow_dir, filename=design.INSTRUMENT_PLAN_FILE)
     try:
         plan = design.instrument_plan(saved, flashida_method.load_runs(wf.workflow_dir), raw_dir)
@@ -92,11 +98,23 @@ def start_bar() -> None:
                 + 'The table shows what FLASHIda does for each run; the **Viewer** follows it live.'
             )
             if b.button('⏹️ Stop', use_container_width=True):
-                wf.stop_workflow()
-                st.rerun()
+                try:
+                    acquisition.stop('instrument')
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
         else:
             current = wf.parameter_manager.get_parameters_from_json()
             problems = ida_runs.start_problems(wf.workflow_dir, current)
+            if current.get('managed-experiment') is True:
+                if plan is None or plan != saved:
+                    problems.append('Save the current instrument acquisition design first.')
+                else:
+                    try:
+                        design.validated_plan(plan, check_files=False)
+                    except ValueError as exc:
+                        problems.append(str(exc))
             # A method that fails FLASHApp's check only warns: the bundled schema
             # may be older than the FLASHIda on this PC, so the user can override.
             warnings = ida_runs.method_warnings(wf.workflow_dir, str(current.get('method-folder') or ''))
@@ -106,13 +124,17 @@ def start_bar() -> None:
                 'and the raw files it writes, and starts FLASHIda for each run of the table.'
             )
             override = bool(warnings) and not problems
-            if b.button('⚠️ Run anyway' if override else '🚀 Run analysis',
+            if b.button('⚠️ Run anyway' if override else '🚀 Start acquisition',
                         type='secondary' if override else 'primary', use_container_width=True,
                         disabled=bool(problems),
                         help="Starts with the methods as they are, overriding FLASHApp's method check. "
                              'FLASHIda checks each method itself when its run starts.' if override else None):
-                wf.start_workflow()
-                st.rerun()
+                try:
+                    acquisition.start('instrument')
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
 
 ida_runs.runs_table(wf.workflow_dir, local_workspaces_dir(st.session_state.settings), raw_dir, running,
                     footer=start_bar, folder=method_dir)
