@@ -47,7 +47,9 @@ def render_design_editor(root, plan: dict, running: bool, *, instrument: bool = 
                         "Bio. replicate", required=True,
                         help="Globally unique positive integer per biological sample"),
                     "faims_cv": st.column_config.TextColumn(
-                        "FAIMS CV (V)", help="e.g. -40"),
+                        "FAIMS CV (V)" if instrument else "Replay CV filter (V)",
+                        help="Optional expected CV" if instrument else
+                        "Blank = replay every recorded CV in source scan order. Numeric value = replay only this CV, e.g. -40."),
                 },
             )
         else:
