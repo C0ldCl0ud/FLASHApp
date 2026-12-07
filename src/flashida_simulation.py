@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -88,7 +90,8 @@ def wsl_python(project: str, environment: str) -> str:
 
 
 def producer_command(*, project: str, environment: str, input_file: str,
-                     run_dir: str, cv: str = "", max_scans: str = "") -> list[str]:
+                     run_dir: str, cv: str = "", max_scans: str = "",
+                     replay_mode: str = "recorded-cv") -> list[str]:
     source = Path(input_file)
     if source.suffix.lower() not in (".raw", ".mzml") or not source.is_file():
         raise ValueError("Choose an existing MS1 .raw or .mzML file.")
@@ -97,6 +100,9 @@ def producer_command(*, project: str, environment: str, input_file: str,
                shlex.quote(to_wsl_path(source.resolve())) +
                " --output-dir " + shlex.quote(to_wsl_path(run_dir)) +
                " --cache-dir .cache/data")
+    if replay_mode not in ("recorded-cv", "native-cycle"):
+        raise ValueError("Invalid FAIMS replay mode.")
+    script += " --replay-mode " + shlex.quote(replay_mode)
     if cv.strip():
         if not -300 <= float(cv) <= 300:
             raise ValueError("Invalid FAIMS CV.")
@@ -178,18 +184,110 @@ def list_runs(workflow_dir: Path, params: dict | None = None) -> list[Path]:
     return sorted((p for p in directory.iterdir() if p.is_dir()), reverse=True) if directory.is_dir() else []
 
 
+def verified_replay(folder: Path) -> dict:
+    """Verify producer, actual published scans and native survey acknowledgements.
+
+    CV 0 is annotated FAIMS; blank is unannotated, never conflated. The recorded
+    source CV and native requested CV are kept separate in the command stream.
+    """
+    folder = Path(folder)
+    plan = json.loads((folder / "replay-plan.json").read_text(encoding="utf-8"))
+    consumer = json.loads((folder / "replay-consumer.json").read_text(encoding="utf-8"))
+    status = json.loads((folder / "consumer_status.json").read_text(encoding="utf-8"))
+    done = json.loads((folder / "producer_complete.json").read_text(encoding="utf-8"))
+    count = plan["scan_count"]
+    if (plan.get("schema_version") != 1 or consumer.get("schema_version") != 1
+            or plan.get("mode") not in ("recorded-cv", "native-cycle")
+            or consumer.get("mode") != plan["mode"] or consumer.get("state") != "complete"
+            or type(count) is not int or count < 1 or consumer.get("scan_count") != count
+            or done.get("schema_version") != 1 or done.get("scan_count") != count
+            or status.get("state") != "complete"
+            or status.get("last_completed_sequence") != count
+            or status.get("last_received_sequence") != count):
+        raise ValueError("Replay plan, producer and native completion disagree; update simulator if necessary")
+    expected = {}
+    for item in plan["replay_groups"]:
+        cv, n = item["cv"], item["ms1_count"]
+        if (cv in expected or type(n) is not int or n <= 0
+                or (cv is not None and (isinstance(cv, bool) or not isinstance(cv, (int, float))
+                                        or not math.isfinite(cv)))):
+            raise ValueError("Invalid replay CV group")
+        expected[cv] = n
+    if sum(expected.values()) != count:
+        raise ValueError("Replay plan group counts disagree")
+
+    def voltage(row, enabled_key, cv_key):
+        enabled = row[enabled_key]
+        if enabled == "0":
+            return None
+        if enabled != "1":
+            raise ValueError("Invalid replay FAIMS enablement")
+        cv = float(row[cv_key])
+        if not math.isfinite(cv):
+            raise ValueError("Invalid replay CV")
+        return cv
+
+    observed, commands = Counter(), Counter()
+    # Read the producer and consumer rows in lockstep; only survey_echo rows
+    # attest a spectrum was passed to the native engine, not AGC/MS2 commands.
+    with (folder / "replay_log.tsv").open(encoding="utf-8-sig", newline="") as src, \
+         (folder / "commands.tsv").open(encoding="utf-8-sig", newline="") as dst:
+        producer_rows = csv.DictReader(src, delimiter="\t")
+        command_rows = csv.DictReader(dst, delimiter="\t")
+        def surveys():
+            for row in command_rows:
+                if row["disposition"] == "survey_echo":
+                    yield row
+                elif row["disposition"] == "unfulfilled" and row["ms_level"] == "2":
+                    cv = voltage(row, "faims_enabled", "faims_cv")
+                    commands[cv] += 1
+        from itertools import zip_longest
+        previous_rt = -math.inf
+        for seq, (a, b) in enumerate(zip_longest(producer_rows, surveys()), 1):
+            if a is None or b is None or int(a["sequence"]) != seq or int(b["sequence"]) != seq:
+                raise ValueError("Missing or reordered replay survey")
+            cv = voltage(a, "faims_enabled", "faims_cv")
+            native_source = voltage(b, "source_faims_enabled", "source_faims_cv")
+            native_command = voltage(b, "faims_enabled", "faims_cv")
+            rt = float(a["rt_seconds"])
+            native_rt = float(b["rt_seconds"])
+            if (not math.isfinite(rt) or not math.isfinite(native_rt) or rt < previous_rt
+                    or abs(rt-native_rt) > 1e-6
+                    or a["native_scan_number"] != b["original_scan_number"]
+                    or cv != native_source or (cv is None) != (native_command is None)
+                    or (cv is not None and abs(cv-native_command) > .15)):
+                raise ValueError(f"Native survey disagrees with source spectrum {seq}")
+            previous_rt = rt
+            observed[cv] += 1
+    if dict(observed) != expected:
+        raise ValueError("Acknowledged CV scan counts differ from replay plan")
+    if plan["mode"] == "recorded-cv" and any(cv not in expected for cv in commands):
+        raise ValueError("An isolated native engine requested an undeclared CV")
+    return {"replay_mode": plan["mode"], "all_source_ms1": plan["all_source_ms1"],
+            "replayed_cv_groups": [
+                {"cv": cv, "ms1_count": n, "ms2_requests": commands[cv]}
+                for cv, n in expected.items()],
+            "source_cv_groups": plan["source_groups"]}
+
+
 def summarize(folder: Path) -> dict:
     status = json.loads((folder / "consumer_status.json").read_text(encoding="utf-8"))
     counts: dict[str, int] = {}
+    ms2_count = 0
     with (folder / "commands.tsv").open(encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
             kind = row["disposition"]
             counts[kind] = counts.get(kind, 0) + 1
-    return {"consumer_state": status.get("state"),
+            if kind == "unfulfilled" and row.get("ms_level", "2") == "2":
+                ms2_count += 1
+    result = {"consumer_state": status.get("state"),
             "scans_received": int(status.get("last_received_sequence", 0)),
             "scans_completed": int(status.get("last_completed_sequence", 0)),
             "commands_by_disposition": counts,
-            "ms2_requests_unfulfilled": counts.get("unfulfilled", 0)}
+            "ms2_requests_unfulfilled": ms2_count}
+    if (folder / "replay-plan.json").is_file():
+        result.update(verified_replay(folder))
+    return result
 
 
 def _capture(proc: subprocess.Popen, log: Path,
@@ -233,6 +331,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     env = str(params.get("wsl-environment") or "openms-experiments").strip()
     cv = str(params.get("faims-cv") or "").strip()
     limit = str(params.get("scan-limit") or "").strip()
+    replay_mode = str(params.get("faims-replay-mode") or "recorded-cv")
     if not exe.is_file() or exe.name.lower() != "flash.simulator.exe":
         raise ValueError("Select Flash.Simulator.exe (not instrument Flash.exe).")
     if not method.is_file():
@@ -249,9 +348,9 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     (folder / "method.json").write_bytes(method.read_bytes())
     command = producer_command(project=project, environment=env,
                                input_file=str(source), run_dir=str(folder),
-                               cv=cv, max_scans=limit)
+                               cv=cv, max_scans=limit, replay_mode=replay_mode)
     meta = {"state": "preparing", "source": str(source), "method": str(method),
-            "cv": cv, "max_scans": limit or "all", "run_directory": str(folder),
+            "cv": cv, "requested_replay_mode": replay_mode, "max_scans": limit or "all", "run_directory": str(folder),
             "sample_id": str(params.get("sample-id") or ""),
             "condition": str(params.get("condition") or ""),
             "biological_replicate": str(params.get("biological-replicate") or ""),
@@ -276,6 +375,8 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
                 raise RuntimeError("MS1 preparation failed; inspect producer.log.")
             if time.monotonic() > deadline:
                 raise TimeoutError("MS1 preparation exceeded 30 minutes.")
+        if not (folder / "replay-plan.json").is_file():
+            raise RuntimeError("Producer did not publish the M3 replay plan; update the thesis checkout.")
         logger.log("Starting FLASHIda standalone native acquisition simulator...")
         meta["state"] = "running"
         consumer = subprocess.Popen(consumer_command(exe, folder),
@@ -295,6 +396,8 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
         if producer.returncode or consumer.returncode:
             raise RuntimeError(f"Simulation exited: producer={producer.returncode}, "
                                f"consumer={consumer.returncode}")
+        if not (folder / "replay-consumer.json").is_file():
+            raise RuntimeError("Simulator did not publish M3 completion; install the updated Flash.Simulator.exe.")
         stats = summarize(folder)
         if stats["consumer_state"] != "complete" or (
                 stats["scans_completed"] != stats["scans_received"]):
