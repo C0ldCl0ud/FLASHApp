@@ -148,6 +148,8 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
         for file in sorted((folder / "inclusion_list").glob("*.tsv")):
             st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
                                key=f"tdp-download-{folder}-{file.name}")
+        from src.render.flashida_comparison import render_comparison
+        render_comparison(ids[selected], folder, disabled=running or analysis_running)
     elif state in ("failed", "cancelled", "interrupted"):
         st.warning(report.get("error", "Analysis did not complete successfully."))
     for file in (folder / "analysis-manifest.json", folder / "experimental_design" / "design.tsv",
