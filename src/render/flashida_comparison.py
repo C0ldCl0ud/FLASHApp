@@ -65,9 +65,12 @@ def render_comparison(record, analysis, *, disabled=False):
                       "Tentative commands": summary["command_status"].get("tentative_mz", 0),
                       "Ambiguous commands": summary["command_status"].get("ambiguous", 0),
                       "IDA-only commands": summary["command_status"].get("ida_only_command", 0),
+                      "Native precursor groups": sum(summary.get("precursor_groups", {}).get("by_basis", {}).get("native", {}).values()),
+                      "Inferred replay groups": sum(summary.get("precursor_groups", {}).get("by_basis", {}).get("inferred", {}).values()),
                       "Acquired MS2": summary["acquired_ms2_commands"],
                       "Logged identified MS2": summary["logged_identified_ms2_commands"]})
     st.dataframe(table, hide_index=True, width="stretch")
+    st.caption("Inferred replay groups use an anchored 30-second RT span and the mass tolerance; these are descriptive groups, not unique identified proteoforms.")
     st.download_button("Download comparison summary", (selected / "comparison_summary.json").read_bytes(),
                        file_name="comparison_summary.json", key=f"ida-summary-{selected}")
     file = selected / "experiment_target_coverage.tsv"
@@ -76,8 +79,10 @@ def render_comparison(record, analysis, *, disabled=False):
     valid = [item["acquisition"] for item in report["acquisitions"] if item["state"] == "complete"]
     if valid:
         sample = st.selectbox("Inspect acquisition", valid, key=f"ida-sample-{selected}")
-        for name in ("command_matches.tsv", "target_coverage.tsv"):
+        for name in ("command_matches.tsv", "target_coverage.tsv", "ida_precursor_groups.tsv"):
             file = selected / sample / name
+            if not file.is_file():
+                continue
             st.download_button("Download " + name, file.read_bytes(), file_name=sample+"_"+name,
                                key=f"ida-download-{file}")
         with (selected / sample / "command_matches.tsv").open(encoding="utf-8", newline="") as stream:
