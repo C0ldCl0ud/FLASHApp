@@ -1159,35 +1159,9 @@ class FlashidaSimulationWorkflow(WorkflowManager):
         super().__init__("FLASHIda MS1 simulation", st.session_state["workspace"])
         self.tool_name = "FLASHIda MS1 simulation"
 
-    def configure(self) -> None:
-        from src.flashida_simulation import is_wsl
-        on_wsl = is_wsl()
-        fields = [
-            ("simulator-executable", "Flash.Simulator.exe" + (" (WSL-mounted path)" if on_wsl else " (Windows path)"),
-             "/mnt/c/dev/FlashIDA/src/Flash.Simulator/bin/x64/Debug/Flash.Simulator.exe" if on_wsl else "",
-             "Standalone executable compiled from Flash.Simulator.sln, with matching OpenMS.dll."),
-            ("simulation-method", "FLASHIda method JSON" + (" (WSL-mounted path)" if on_wsl else " (Windows path)"),
-             "/mnt/c/flashida_sim/method_cv_m40.json" if on_wsl else "",
-             "A baseline method with precursor_selection.targeting = none."),
-            ("wsl-project", "Thesis project directory in WSL",
-             "/mnt/c/Users/langm/PycharmProjects/TDP_master_thesis" if on_wsl else "",
-             "Absolute /mnt/c/... project directory containing tdp_instrument_simulator and tdp_experiment_design."),
-            ("wsl-environment", "WSL conda environment", "openms-experiments",
-             "Environment containing the thesis MS1 replay producer."),
-            ("scan-limit", "Maximum MS1 scans (blank = full file)", "",
-             "Use 100 for a quick functional test. Blank replays all MS1 scans."),
-            ("simulation-output-root", "Simulation output folder",
-             "/mnt/c/flashida_sim/flashapp_runs" if on_wsl else "",
-             "For WSL, keep replay files on /mnt/c so the Windows native simulator can read them."),
-        ]
-        for key, label, default, help_text in fields:
-            self.ui.input_widget(key=key, name=label, default=default,
-                                 widget_type="text", help=help_text, reactive=True)
-        self.ui.input_widget(key="faims-replay-mode", name="FAIMS replay mode",
-                             default="recorded-cv", options=["recorded-cv", "native-cycle"],
-                             widget_type="selectbox", reactive=True,
-                             help="recorded-cv: original scan order, independent native state per CV; "
-                                  "native-cycle: one shared native scheduler; fail if its requested CV differs.")
+    def configure(self, running: bool = False) -> None:
+        from src.render.flashida_simulator_settings import render_simulator_settings
+        render_simulator_settings(self.workflow_dir, self.parameter_manager, running)
 
     def execution(self) -> bool:
         from src.flashida_simulation import execute_batch
