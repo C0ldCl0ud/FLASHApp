@@ -152,8 +152,8 @@ def render_simulation(wf, acquisition) -> None:
 
     a, b, c = st.columns([2, 2, 2])
     if running:
-        a.info("MS1 replay in progress.")
-        if b.button("⏹ Stop simulation", use_container_width=True):
+        a.info("Experiment running: MS1 replay or downstream TDP analysis.")
+        if b.button("⏹ Stop workflow", use_container_width=True):
             try:
                 acquisition.stop("simulation")
             except (ValueError, OSError) as exc:
