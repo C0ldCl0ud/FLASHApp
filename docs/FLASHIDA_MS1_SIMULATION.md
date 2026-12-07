@@ -188,3 +188,51 @@ performed by the controller. Multi-CV support is still M3.
 Run the lightweight tests:
 
     python -m pytest -q tests/test_flashida_controller.py tests/test_flashida_experiment.py tests/test_flashida_simulation.py
+
+
+## M1: automatic TDP analysis and reanalysis
+
+The M1 implementation is on FLASHApp `feature/tdp_workflow_integration`,
+with thesis `feature/flexible_ms1_workflow`. Update both existing checkouts:
+
+    conda activate openms-experiments
+    cd /mnt/c/Users/langm/PycharmProjects/TDP_master_thesis
+    git fetch origin
+    git switch feature/flexible_ms1_workflow
+    git pull --ff-only
+    python -m pip install --no-deps -e .
+
+    conda activate flashapp-ms1
+    cd ~/openms-development/FLASHApp
+    git fetch origin
+    git switch feature/tdp_workflow_integration
+    git pull --ff-only
+    python -m streamlit run app.py local
+
+The shared TDP analysis settings section applies to either mode. Set the
+WSL project path, the scientific conda environment, and native executable
+paths (including the partial-consensus FLASHQuant detector). The simulator
+still has its own existing replay configuration. Both use the thesis
+project's .cache/data directory for compatible conversion artifacts.
+
+Default mode is acquisition and analysis. Select acquisition only if desired;
+after a successful full managed acquisition, use Run / rerun analysis only
+to analyze the same experiment with updated settings. Historical successful
+experiments are selectable. Full replay is required; a scan-limited test
+cannot automatically start TDP. Legacy continuous instrument IDA is excluded.
+For managed instrument experiments, a short RAW size/mtime stability check
+is not a vendor-level guarantee that the files have closed; this needs
+real-instrument validation under M4.
+
+Each analysis attempt has an independent directory under
+<acquisition-workflow>/analysis/<experiment-id>/<attempt-id> with
+analysis-job.json, launch.json, analysis-manifest.json, experimental_design/,
+deconv/, alignment/, optional differential_abundance/, and inclusion_list/.
+The result panel shows stages, per-CV target counts, skipped contrasts,
+preview rows and downloads. Failed/cancelled attempts retain their partial
+outputs. Compatible cached mzMLs are reused, but deconvolution/quantification
+are rerun for each new attempt. The original acquisition record is preserved.
+
+No contrasts means quality-only inclusion lists; single-run CV groups use
+original features rather than fabricated consensus. Actual multi-CV native
+simulation replay remains M3; targeted MS2 acquisition remains M4.
