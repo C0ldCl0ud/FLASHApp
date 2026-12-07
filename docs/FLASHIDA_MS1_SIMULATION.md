@@ -328,3 +328,47 @@ untargeted run and inclusion list; they do not prove provenance automatically.
 Simulation cannot acquire or identify MS2 spectra. Real instrument
 integration and log schema compatibility still require a physical
 acceptance test. M2 does not perform targeted MS2 acquisition (M4).
+
+
+## M3: Multi-FAIMS replay
+
+Update all three repositories to feature/multi_faims_simulation (based on
+the M1/M2 branches). Use the updated standalone simulator executable from
+the FlashIDA Windows CI artifact; preserve the compatible native OpenMS.dll.
+
+In FLASHIda Acquisition / Simulation, leave the Replay CV filter (V) blank
+for each RAW/mzML file to replay every recorded MS1 spectrum in original order.
+Existing numeric entries remain explicit single-CV filters. Select the FAIMS
+replay mode:
+
+- recorded-cv (default): route each spectrum to one persistent native engine
+  per observed CV. The original method is retained; per-route effective methods
+  set the CV list to that CV (empty for unannotated scans), disable CV skipping,
+  and use separate native log folders. There is no shared cross-CV exclusion or
+  adaptive CV scheduler state in this mode.
+- native-cycle: use one native engine and the authored method CV list. The
+  requested survey CV must agree with the recorded scan at every step.
+  Divergence fails with the scan sequence and both voltages. This is not a
+  resampling or scan-reordering mode.
+
+A replay-plan.json is published before the consumer starts. The producer
+reuses centroided CV caches but maps each original MS1 spectrum to its
+verified cached identity, restoring the original interleaved order. The
+consumer logs command CV, source CV, FAIMS enabled flags, original scan number,
+route and native tracking ID. Tracking IDs are route-namespaced in recorded
+mode. Completion requires matching producer and native counts, and a lockstep
+audit of each published scan and survey echo (including CV and RT).
+replay-consumer.json is required for new runs. Missing annotations and 0 V
+are not conflated. Scan-limited tests remain ineligible for automatic M1.
+
+M1 continues analyzing the complete original input files with CV-stratified
+offline processing. A deliberately selected single-CV replay is labeled as a
+subset, even if it is not scan-limited; M2 uses only audited replayed CVs
+intersected with the M1 CV manifests. Historical single-CV logs retain the
+legacy method-based comparison fallback. Unannotated CV targets remain
+excluded from M2. Comparison results include coverage by CV and replay mode.
+
+The standalone Windows regression tests use fake native engines. Physical
+multi-CV RAW and native multi-instance support with the user's exact DLL
+remain local acceptance checks. No MS2 spectra are manufactured, and M4
+remains separate.
