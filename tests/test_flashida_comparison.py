@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from src.flashida_comparison import (
-    PROTON, Decision, Target, compare, match, simulation_decisions, instrument_decisions,
+    PROTON, Decision, Target, compare, match, simulation_decisions, instrument_decisions, precursor_groups,
 )
 from src.flashida_comparison_experiment import compare_experiment, log_folders
 
@@ -196,3 +196,27 @@ def test_wrong_experiment_or_targeted_log_is_unavailable(tmp_path):
     assert summary["eligible_targets"] == 0
     assert summary["confirmed_coverage_lower_bound"] is None
     assert all(r["state"] == "unavailable" for r in summary["acquisitions"])
+
+
+def test_inferred_precursor_groups_are_anchored_and_not_chained():
+    from dataclasses import replace
+    ds = [replace(decision("a", rt=10.), precursor_id=""),
+          replace(decision("b", rt=10.4), precursor_id=""),
+          replace(decision("c", rt=10.8), precursor_id=""),
+          replace(decision("legacy", mass=None, charge=None, basis="mz_only"), precursor_id="")]
+    _, commands, _ = match([target()], ds)
+    groups, unresolved = precursor_groups(ds, commands, ppm=10.)
+    assert len(groups) == 2
+    assert [g["ms2_commands"] for g in groups] == [2, 1]
+    assert all(g["group_basis"] == "inferred" for g in groups)
+    assert unresolved == 1
+
+
+def test_native_precursor_groups_keep_native_ids_and_ambiguity():
+    ds = [decision("a"), decision("b", rt=10.2), decision("c", mass=13000.)]
+    _, commands, _ = match([target(), target("other", 13000.)], ds)
+    groups, unresolved = precursor_groups(ds, commands, ppm=10.)
+    assert len(groups) == 1
+    assert groups[0]["group_basis"] == "native"
+    assert groups[0]["status"] == "ambiguous"
+    assert unresolved == 0
