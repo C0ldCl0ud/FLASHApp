@@ -76,6 +76,27 @@ def render_settings(workspace, simulation_params, disabled, *, requested_mode=No
                 st.success("TDP settings saved.")
 
 
+def render_table_artifacts(folder, stage, names):
+    """Preview and export saved tables, without recomputing scientific results."""
+    root = Path(folder) / stage
+    files = sorted(p for p in root.rglob("*.tsv") if p.name in names) if root.is_dir() else []
+    if not files:
+        st.caption("No tables saved for this stage.")
+        return
+    chosen = st.selectbox("Saved table", files, format_func=lambda p: p.relative_to(root).as_posix(),
+                          key=f"tdp-table-{folder}-{stage}")
+    try:
+        with chosen.open(encoding="utf-8-sig", newline="") as stream:
+            preview = list(islice(csv.DictReader(stream, delimiter="\t"), 200))
+        st.caption("First 200 rows; download for the complete table.")
+        if preview:
+            st.dataframe(preview, hide_index=True, width="stretch")
+        st.download_button("Download table", chosen.read_bytes(), file_name=chosen.name,
+                           key=f"tdp-table-download-{chosen}")
+    except OSError as exc:
+        st.warning(f"Saved table unavailable: {exc}")
+
+
 @st.fragment(run_every="2s")
 def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was_analysis_running, *, record=None, busy=False):
     running = wf.get_workflow_status()["running"]
@@ -140,29 +161,48 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
         st.dataframe(report["stages"], hide_index=True, width="stretch")
     if state == "complete":
         st.success(f"Analysis completed · {report.get('inclusion_summary', {}).get('total_targets', 0)} targets")
-        for cv, item in report.get("inclusion_summary", {}).get("cv_groups", {}).items():
-            if item.get("warning"):
-                st.warning(f"{cv}: {item['warning']}")
-        cv_reports = report.get("inclusion_summary", {}).get("cv_groups", {})
-        if cv_reports:
-            st.dataframe([{"CV group": cv, "Selection": item.get("selection_source"),
-                           "Targets": item.get("exported_targets", 0)}
-                          for cv, item in cv_reports.items()], hide_index=True)
-        for contrast, item in report.get("contrast_summary", {}).get("contrasts", {}).items():
-            for cv, reason in item.get("skipped_cv_groups", {}).items():
-                st.caption(f"Contrast {contrast} skipped for {cv}: {reason}")
-        combined = folder / "inclusion_list" / "inclusion_list.tsv"
-        if combined.is_file():
-            with combined.open(encoding="utf-8", newline="") as stream:
-                preview = list(islice(csv.DictReader(stream, delimiter="\t"), 200))
-            if preview:
-                st.caption("Inclusion list preview (first 200 targets)")
-                st.dataframe(preview, hide_index=True, width="stretch")
-        for file in sorted((folder / "inclusion_list").glob("*.tsv")):
-            st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
-                               key=f"tdp-download-{folder}-{file.name}")
-        from src.render.flashida_comparison import render_comparison
-        render_comparison(ids[selected], folder, disabled=busy or running or analysis_running)
+        view = st.radio("Scientific results", ["Overview", "Features", "Differential abundance",
+                                               "Inclusion list", "IDA comparison"],
+                        horizontal=True, key=f"tdp-result-view-{folder}")
+        if view == "Overview":
+            st.json({k: report[k] for k in ("alignment_summary", "contrast_summary", "inclusion_summary")
+                     if k in report}, expanded=False)
+            st.caption("Detailed scientific plots and cross-attempt comparison will be added later.")
+        elif view == "Features":
+            render_table_artifacts(folder, "alignment", ("consensus.tsv", "abundance_matrix.tsv",
+                                   "detection_patterns.tsv", "run_order.tsv"))
+        elif view == "Differential abundance":
+            if not (folder / "differential_abundance").is_dir():
+                st.info("No differential-abundance outputs for this analysis (e.g. no contrast defined).")
+            else:
+                render_table_artifacts(folder, "differential_abundance",
+                                       ("significant_features.tsv", "differential_abundance.tsv",
+                                        "normalization_factors.tsv"))
+        elif view == "Inclusion list":
+            for cv, item in report.get("inclusion_summary", {}).get("cv_groups", {}).items():
+                if item.get("warning"):
+                    st.warning(f"{cv}: {item['warning']}")
+            cv_reports = report.get("inclusion_summary", {}).get("cv_groups", {})
+            if cv_reports:
+                st.dataframe([{"CV group": cv, "Selection": item.get("selection_source"),
+                               "Targets": item.get("exported_targets", 0)}
+                              for cv, item in cv_reports.items()], hide_index=True)
+            for contrast, item in report.get("contrast_summary", {}).get("contrasts", {}).items():
+                for cv, reason in item.get("skipped_cv_groups", {}).items():
+                    st.caption(f"Contrast {contrast} skipped for {cv}: {reason}")
+            combined = folder / "inclusion_list" / "inclusion_list.tsv"
+            if combined.is_file():
+                with combined.open(encoding="utf-8", newline="") as stream:
+                    preview = list(islice(csv.DictReader(stream, delimiter="\t"), 200))
+                if preview:
+                    st.caption("Inclusion list preview (first 200 targets)")
+                    st.dataframe(preview, hide_index=True, width="stretch")
+            for file in sorted((folder / "inclusion_list").glob("*.tsv")):
+                st.download_button("Download " + file.name, file.read_bytes(), file_name=file.name,
+                                   key=f"tdp-download-{folder}-{file.name}")
+        else:
+            from src.render.flashida_comparison import render_comparison
+            render_comparison(ids[selected], folder, disabled=busy or running or analysis_running)
     elif state in ("failed", "cancelled", "interrupted"):
         st.warning(report.get("error", "Analysis did not complete successfully."))
     for file in (folder / "analysis-manifest.json", folder / "experimental_design" / "design.tsv",
