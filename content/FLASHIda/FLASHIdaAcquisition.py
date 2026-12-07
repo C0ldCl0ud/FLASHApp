@@ -79,16 +79,6 @@ def start_bar() -> None:
         st.caption(f'Experimental design: {exc}')
     else:
         render_design_editor(wf.workflow_dir, plan, running, instrument=True)
-        if plan['runs']:
-            try:
-                design.validated_plan(plan, check_files=False)
-            except ValueError as exc:
-                st.caption(f'Experimental design draft: {exc}')
-            else:
-                if plan != saved:
-                    st.warning('Save acquisition design to persist the current run assignments.')
-                else:
-                    st.success('Experimental design saved and valid for the planned RAW files.')
         st.caption('Design metadata is optional for existing instrument-only IDA runs. '
                    'Automatic TDP analysis is not enabled yet.')
     st.write('')
