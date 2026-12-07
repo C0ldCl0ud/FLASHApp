@@ -13,7 +13,7 @@ import shlex
 import time
 from uuid import uuid4
 
-from src.flashida_controller import ready_for_analysis, STATE_FILE
+from src.flashida_controller import ready_for_analysis, STATE_FILE, acquisition_id
 from src.flashida_simulation import is_wsl, to_wsl_path, wsl_python, write_json
 
 SETTINGS_FILE = "tdp-analysis-settings.json"
@@ -102,10 +102,16 @@ def analysis_dirs(root, experiment_id):
 
 def analysis_status(folder, *, running=False):
     data = read_json(Path(folder) / "analysis-manifest.json")
+    launch = read_json(Path(folder) / "launch.json")
     if not data:
-        data = read_json(Path(folder) / "launch.json")
-    if data.get("state") in ("starting", "running") and not running:
-        data["state"] = "cancelled" if (Path(folder) / "cancel-requested").exists() else "interrupted"
+        data = launch
+    if not running and data.get("state") != "complete":
+        if (Path(folder) / "cancel-requested").exists():
+            data["state"] = "cancelled"
+        elif launch.get("state") == "failed":
+            data.update(state="failed", error=data.get("error") or launch.get("error"))
+        elif data.get("state") in ("starting", "running"):
+            data["state"] = "interrupted"
     return data
 
 
@@ -125,16 +131,19 @@ def run_analysis(workflow, record, settings, *, owner_root=None):
         raise ValueError("A successful, full managed MS1 acquisition is required")
     root = Path(owner_root or workflow.workflow_dir)
     folder = root / "analysis" / record["experiment_id"] / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8])
-    folder.mkdir(parents=True)
     plan = deepcopy(record["plan"])
     for row in plan["runs"]:
-        key = Path(row["file_path"]).stem.casefold()
+        key = acquisition_id(row["file_path"])
         actual = record["runs"][key].get("raw_path") or row["file_path"]
+        expected = record["runs"][key].get("source_fingerprint")
+        if expected and source_fingerprint(actual) != expected:
+            raise ValueError(f"Acquired source has changed since MS1 completion: {actual}")
         row["file_path"] = linux_path(actual)
     project = linux_path(settings["wsl-project"])
     scientific = {k: v for k, v in settings.items() if k not in ("execution-mode", "wsl-project", "wsl-environment")}
     job = {"experiment_id": record["experiment_id"], "source": record["source"],
            "plan": plan, "settings": scientific, "cache_dir": project.rstrip("/") + "/.cache/data"}
+    folder.mkdir(parents=True)
     write_json(folder / "analysis-job.json", job)
     write_json(folder / "launch.json", {"state": "starting", "experiment_id": record["experiment_id"],
                                         "settings": settings})
@@ -157,12 +166,23 @@ def run_analysis(workflow, record, settings, *, owner_root=None):
         pointer.unlink(missing_ok=True)
 
 
+def source_fingerprint(path):
+    stat = Path(path).stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
 def maybe_analyze(workflow, acquired, settings):
     if not acquired:
         return False
     record = read_json(Path(workflow.workflow_dir) / STATE_FILE)
-    if settings.get("execution-mode") == "acquisition-and-analysis" and ready_for_analysis(record):
-        return run_analysis(workflow, record, settings)
+    if ready_for_analysis(record):
+        # Save immutable acquisition identity separately from analysis settings.
+        for row in record["plan"]["runs"]:
+            run = record["runs"][acquisition_id(row["file_path"])]
+            run["source_fingerprint"] = source_fingerprint(run.get("raw_path") or row["file_path"])
+        write_json(Path(workflow.workflow_dir) / STATE_FILE, record)
+        if settings.get("execution-mode") == "acquisition-and-analysis":
+            return run_analysis(workflow, record, settings)
     return True
 
 
