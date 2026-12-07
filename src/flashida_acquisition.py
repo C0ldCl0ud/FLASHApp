@@ -77,16 +77,17 @@ class AcquisitionSession:
         with file_lock(self.lock, blocking=False):
             if self.targeted is None or not self.targeted.get_workflow_status()["running"]:
                 return False
-            from src.flashida_ms2 import REQUEST_FILE, read_json
+            from src.flashida_ms2 import REQUEST_FILE, read_json, acquisition_report
             from src.flashida_simulation import write_json
             request = read_json(Path(self.targeted.workflow_dir) / REQUEST_FILE)
             stopped = self.targeted.stop_workflow()
             if stopped:
                 result = Path(request["folder"]) / "acquisition-result.json"
                 if result.is_file():
-                    report = read_json(result)
-                    if report["state"] == "running":
-                        report.update(state="cancelled", error="Stopped by operator; verify instrument and Xcalibur separately")
+                    record = read_progress(self.targeted.workflow_dir, running=True)
+                    report = acquisition_report(result.parent, record, stopped=True)
+                    if report["state"] == "cancelled":
+                        report["error"] = "Stopped by operator; verify instrument and Xcalibur separately"
                         write_json(result, report)
             return stopped
 
