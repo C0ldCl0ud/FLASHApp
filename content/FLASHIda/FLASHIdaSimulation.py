@@ -26,7 +26,11 @@ def _edit_plan(wf, running: bool) -> dict:
 
 @st.fragment(run_every="3s")
 def _show_results(wf):
-    runs = replay.list_runs(wf.workflow_dir, wf.parameter_manager.get_parameters_from_json())
+    try:
+        runs = replay.list_runs(wf.workflow_dir, wf.parameter_manager.get_parameters_from_json())
+    except OSError:
+        st.caption("Replay storage is temporarily unavailable; results will refresh automatically.")
+        return
     if not runs:
         st.caption("No saved acquisition simulations in this workspace.")
         return
@@ -38,14 +42,18 @@ def _show_results(wf):
     st.caption("Sample: " + str(data.get("sample_id", "")) +
                " · Condition: " + str(data.get("condition", "")) +
                " · Biological replicate: " + str(data.get("biological_replicate", "")))
-    status_path = folder / "consumer_status.json"
-    if status_path.exists():
+    # Read once, without an existence precheck, and reuse the same snapshot
+    # for the display and download. A live file may briefly be unavailable.
+    status_bytes = replay.read_display_bytes(folder / "consumer_status.json")
+    if status_bytes is not None:
         try:
-            status = json.loads(status_path.read_text(encoding="utf-8"))
+            status = json.loads(status_bytes.decode("utf-8-sig"))
             st.write("MS1 scans processed: ", status.get("last_completed_sequence", 0),
                      "/", status.get("last_received_sequence", 0))
-        except (ValueError, OSError):
+        except (ValueError, UnicodeError, AttributeError):
             st.caption("Consumer status is being updated.")
+    elif data.get("state") in ("preparing", "running", "complete"):
+        st.caption("Consumer status temporarily unavailable; refreshing automatically.")
     if data.get("state") == "complete":
         st.success("All selected MS1 scans acknowledged.")
         st.metric("MS2 requests (unfulfilled)", data.get("ms2_requests_unfulfilled", 0))
@@ -62,9 +70,10 @@ def _show_results(wf):
     for name in ("commands.tsv", "replay_log.tsv", "consumer_status.json",
                  "simulation.json", "producer.log", "consumer.log", "method.json",
                  "replay-plan.json", "replay-consumer.json"):
-        file = folder / name
-        if file.is_file():
-            st.download_button("Download " + name, data=file.read_bytes(), file_name=name,
+        snapshot = (status_bytes if name == "consumer_status.json"
+                    else replay.read_display_bytes(folder / name))
+        if snapshot is not None:
+            st.download_button("Download " + name, data=snapshot, file_name=name,
                                key=f"flashida-simulation-dl-{folder.name}-{name}")
 
 
