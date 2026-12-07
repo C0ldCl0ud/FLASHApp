@@ -116,7 +116,7 @@ native dependencies. Results must be stored on a Windows-mounted drive under
 
 ## Current scope and limitations
 
-- The real-instrument mode is unchanged and isolated from simulation.
+- Real instrument execution remains isolated from simulation; both modes now use the same experimental-design editor.
 - This milestone supports baseline FLASHIda targeting only, not inclusion-list
   guided replay or artificial MS2 fragmentation.
 - A batch currently shares one method JSON, while FAIMS CV is specified per
@@ -125,3 +125,27 @@ native dependencies. Results must be stored on a Windows-mounted drive under
   end-to-end click-through still requires a test in the installed FLASHApp.
 - No automated evaluation or statistical analysis is performed by the
   acquisition page. The generated design and contrasts feed those next stages.
+
+## Shared experimental design (M5)
+
+Instrument and Simulation both render the same sample/replicate/condition/CV
+and optional contrast editor. The instrument run queue remains the source
+of truth for expected RAW filenames and per-run methods. Its design is
+projected from that queue; you can annotate future RAW files before they
+exist. Save the design explicitly after editing or changing the queue.
+
+- Reordering a run or changing its method preserves its annotations.
+- Renaming a run creates a blank design row; removed runs are not displayed.
+- Switching modes does not mix experiment data. The existing simulation plan
+  remains unchanged; instrument annotations are stored separately as
+  acquisition-plan.json in the FLASHIda instrument workflow directory.
+- Contrast validation uses the same rules in both modes. The instrument
+  design checks planned paths without requiring their RAW files to exist.
+- Existing instrument-only IDA operation still works without a design.
+  The instrument design is preparation for subsequent TDP integration,
+  not a request to execute any new acquisition or analysis step.
+
+To test this branch in the existing WSL environment, switch to
+feature/shared_acquisition instead of feature/flashida-ms1-simulation.
+Use a test workspace for instrument configuration; do not start a real
+instrument run simply to test the editor.
