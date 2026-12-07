@@ -79,15 +79,7 @@ def render_simulation(wf, acquisition) -> None:
                "Recorded-CV mode uses independent native state per voltage; strict native-cycle "
                "uses one shared scheduler and requires matching CV order.")
     with st.expander("Local simulator configuration", expanded=not running):
-        if running:
-            st.caption("The simulation is running; stop it to change these settings.")
-            current = wf.parameter_manager.get_parameters_from_json()
-            for field in ("simulator-executable", "simulation-method", "wsl-project",
-                          "wsl-environment", "scan-limit", "simulation-output-root", "faims-replay-mode"):
-                st.text_input(field, str(current.get(field) or ""), disabled=True)
-        else:
-            wf.configure()
-            wf.parameter_manager.save_parameters()
+        wf.configure(running=running)
 
     st.caption("Baseline targeting (none). Recorded-CV mode derives one effective method per observed voltage "
                "and retains the original method. Neither mode creates MS2 spectra.")
