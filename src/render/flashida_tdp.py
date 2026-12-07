@@ -114,7 +114,7 @@ def render_analysis_panel(wf, analysis_wf, acquisition, source, was_running, was
         return
     owner = analysis_wf if analysis_running else wf
     pointer = tdp.read_json(Path(owner.workflow_dir) / "active-analysis.json")
-    active_folder = Path(pointer["folder"]) if pointer.get("folder") else None
+    active_folder = Path(pointer["folder"]).resolve() if pointer.get("folder") else None
     if active_folder in folders:
         folder = active_folder
     else:
