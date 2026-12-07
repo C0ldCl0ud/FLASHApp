@@ -155,11 +155,11 @@ def render_targeted_panel(record, analysis, acquisition, *, disabled=False, inst
     st.code(request["sequence"], language=None)
     approved = st.checkbox("I reviewed the target lists, methods, sample positions, CVs and fresh Xcalibur sequence. "
                            "I will start the sequence only after FLASHApp is watching.",
-                           key=f"ms2-approved-{folder}-{request['sequence_sha256']}", disabled=disabled)
+                           key=f"ms2-approved-{folder}-{request['bundle_sha256']}-{request['sequence_sha256']}", disabled=disabled)
     if st.button("Arm targeted MS2 acquisition", type="primary", key=f"ms2-arm-{folder}",
                  disabled=disabled or not approved):
         try:
-            acquisition.start_targeted(folder, request["bundle_sha256"])
+            acquisition.start_targeted(folder, request["bundle_sha256"], request["sequence_sha256"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             st.error(str(exc))
         else:
