@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/flashida-ms1-simulation
+      - feature/shared_acquisition
   workflow_dispatch:
 
 jobs:
@@ -17,7 +18,7 @@ jobs:
       - name: Install lightweight test dependencies
         run: python -m pip install pytest
       - name: Check Python syntax
-        run: python -m compileall -q src/flashida_simulation.py src/flashida_experiment.py src/Workflow.py content/FLASHIda/FLASHIdaSimulation.py app.py
+        run: python -m compileall -q src/flashida_simulation.py src/flashida_experiment.py src/Workflow.py src/render/flashida_design.py content/FLASHIda/FLASHIdaAcquisition.py content/FLASHIda/FLASHIdaSimulation.py app.py
       # The private thesis repository is not accessible using this workflow's
       # GITHUB_TOKEN. An optional integration test runs on a local machine with
       # FLASHIDA_THESIS_SOURCE set to the already cloned thesis project.
