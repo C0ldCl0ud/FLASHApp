@@ -109,6 +109,47 @@ def current_analysis(session, source, record, states):
     return folder, tdp.analysis_status(folder, running=is_active)
 
 
+
+def render_replay_progress(wf, record, running):
+    """Live per-file counters without historical selectors or bulk downloads."""
+    import json
+    from src import flashida_simulation as replay
+    from src.flashida_controller import acquisition_id
+    by_id = {}
+    for key, row in record["runs"].items():
+        if row.get("directory"):
+            by_id[key] = Path(row["directory"])
+    if running and record.get("state") == "acquiring_ms1":
+        try:
+            folders = replay.list_runs(wf.workflow_dir, wf.parameter_manager.get_parameters_from_json())
+            for folder in folders:
+                meta = replay.read_run(folder)
+                if meta.get("experiment_id") == record["experiment_id"] and meta.get("source"):
+                    by_id.setdefault(acquisition_id(meta["source"]), folder)
+        except (OSError, ValueError):
+            pass
+    table = []
+    for row in record["plan"]["runs"]:
+        folder = by_id.get(acquisition_id(row["file_path"]))
+        if folder is None:
+            continue
+        def read(name):
+            raw = replay.read_display_bytes(folder / name)
+            try:
+                value = json.loads(raw.decode("utf-8-sig")) if raw is not None else {}
+                return value if isinstance(value, dict) else {}
+            except (ValueError, UnicodeError):
+                return {}
+        status, plan, meta = read("consumer_status.json"), read("replay-plan.json"), read("simulation.json")
+        table.append({"Sample": row.get("sample_id") or Path(row["file_path"]).name,
+                      "Replay state": meta.get("state", ""),
+                      "MS1 processed": status.get("last_completed_sequence"),
+                      "MS1 planned": plan.get("scan_count"),
+                      "MS2 requests": meta.get("ms2_requests_unfulfilled")})
+    if table:
+        st.dataframe(table, hide_index=True, width="stretch")
+
+
 @st.fragment(run_every="2s")
 def render_current(session, source, previous):
     states = activity(session)
@@ -116,7 +157,6 @@ def render_current(session, source, previous):
         st.rerun()
     st.header("Current experiment")
     if states["targeted"]:
-        from src.render.flashida_ms2 import render_active_targeted
         st.info("Targeted MS2 acquisition is active. Open Targeted MS2 for live controls.")
         st.page_link("content/FLASHIda/FLASHIdaTargetedMS2.py", label="Open targeted MS2")
         return
@@ -126,6 +166,8 @@ def render_current(session, source, previous):
         request = tdp.read_json(Path(session.analysis.workflow_dir) / tdp.REQUEST_FILE)
         record = request.get("record") or record
     render_record(record)
+    if record and source == "simulation":
+        render_replay_progress(wf, record, states[source])
     if record and ready_for_analysis(record):
         folder, report = current_analysis(session, source, record, states)
         if folder:
