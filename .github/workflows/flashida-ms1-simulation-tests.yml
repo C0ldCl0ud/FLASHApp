@@ -8,6 +8,7 @@ on:
       - feature/tdp_workflow_integration
       - feature/ida_target_comparison
       - feature/multi_faims_simulation
+      - feature/targeted_ms2_workflow
   workflow_dispatch:
 
 jobs:
@@ -19,11 +20,11 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install lightweight test dependencies
-        run: python -m pip install pytest
+        run: python -m pip install pytest jsonschema
       - name: Check Python syntax
-        run: python -m compileall -q src/flashida_simulation.py src/flashida_experiment.py src/flashida_controller.py src/flashida_comparison.py src/flashida_comparison_experiment.py src/render/flashida_comparison.py src/flashida_tdp.py src/render/flashida_tdp.py src/flashida_acquisition.py src/render/flashida_progress.py src/Workflow.py src/render/flashida_design.py content/FLASHIda/FLASHIdaAcquisition.py content/FLASHIda/FLASHIdaSimulation.py app.py
+        run: python -m compileall -q src/flashida_simulation.py src/flashida_experiment.py src/flashida_controller.py src/flashida_comparison.py src/flashida_comparison_experiment.py src/render/flashida_comparison.py src/flashida_tdp.py src/flashida_ms2.py src/render/flashida_ms2.py src/render/flashida_tdp.py src/flashida_acquisition.py src/render/flashida_progress.py src/Workflow.py src/render/flashida_design.py content/FLASHIda/FLASHIdaAcquisition.py content/FLASHIda/FLASHIdaSimulation.py app.py
       # The private thesis repository is not accessible using this workflow's
       # GITHUB_TOKEN. An optional integration test runs on a local machine with
       # FLASHIDA_THESIS_SOURCE set to the already cloned thesis project.
       - name: Test simulation, explicit design and contrast orchestration
-        run: python -m pytest -q tests/test_flashida_simulation.py tests/test_flashida_experiment.py tests/test_flashida_controller.py tests/test_flashida_tdp.py tests/test_flashida_comparison.py tests/test_flashida_multi_faims.py
+        run: python -m pytest -q tests/test_flashida_simulation.py tests/test_flashida_experiment.py tests/test_flashida_controller.py tests/test_flashida_tdp.py tests/test_flashida_comparison.py tests/test_flashida_multi_faims.py tests/test_flashida_ms2.py
