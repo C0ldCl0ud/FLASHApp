@@ -351,8 +351,16 @@ def execute_batch(params: dict, workflow_dir: Path, logger) -> bool:
     A failed file stops the batch; successful files and acquisition logs remain
     available. No MS2 commands are converted into spectra or identifications.
     """
-    from src.flashida_experiment import load_plan, validated_plan, generate_design
+    from src.flashida_experiment import load_plan, validated_plan
+    from src.flashida_controller import ExperimentController
     plan = validated_plan(load_plan(workflow_dir))
+    controller = ExperimentController(workflow_dir, "simulation", plan,
+                                      full_replay=not str(params.get("scan-limit") or "").strip())
+    return controller.execute(lambda progress: _execute_batch(params, workflow_dir, logger, plan, progress))
+
+
+def _execute_batch(params, workflow_dir, logger, plan, progress):
+    from src.flashida_experiment import generate_design
     design_dir = Path(workflow_dir) / "experimental_design"
     generate_design(plan, design_dir, project_dir=str(params.get("wsl-project") or ""))
     root = run_root(workflow_dir, params)
@@ -374,6 +382,7 @@ def execute_batch(params: dict, workflow_dir: Path, logger) -> bool:
                 "biological-replicate": row["biological_replicate"],
                 "experimental-design": str(design_dir),
             })
+            progress.update_run(row["file_path"], "running")
             before = set(list_runs(workflow_dir, params))
             success = execute(per_run, workflow_dir, logger)
             created = [p for p in list_runs(workflow_dir, params) if p not in before]
@@ -385,6 +394,8 @@ def execute_batch(params: dict, workflow_dir: Path, logger) -> bool:
                 "success": success,
             })
             write_json(batch, record)
+            progress.update_run(row["file_path"], "complete" if success else "failed",
+                                directory=str(created[0]) if created else "")
             if not success:
                 record["state"] = "failed"
                 write_json(batch, record)
