@@ -149,3 +149,42 @@ To test this branch in the existing WSL environment, switch to
 feature/shared_acquisition instead of feature/flashida-ms1-simulation.
 Use a test workspace for instrument configuration; do not start a real
 instrument run simply to test the editor.
+
+
+## Common experiment controller (M5)
+
+Both acquisition modes use `src/flashida_controller.py` to snapshot the
+design, assign an experiment ID, track per-acquisition state, and determine
+whether all planned acquisitions completed. The common progress panel
+reads the workspace-local experiment-state.json; backend logs and simulator
+batch manifests remain available. On a new launch, the previous snapshot
+is moved into experiment-history. Interrupted workers are displayed as
+interrupted (or cancelled if the workflow log confirms cancellation);
+they are not considered successful. AcquisitionSession coordinates launch
+and stop across the two modes in the same workspace.
+
+For an instrument experiment, configure the RAW output folder and per-run
+methods, annotate the acquisition queue, save the design, and enable
+**Managed MS1 experiment**. The instrument worker watches the external
+sequence as before, but ends after every planned run succeeds or on a
+failure. Existing RAW files are not treated as fresh acquisitions: a
+managed experiment with pre-existing planned RAW files fails without
+starting a new FLASHIda run. Leaving the option unchecked preserves the
+continuous legacy IDA watcher and does not require a valid biological
+design. The managed option does not change the instrument method or
+submit an Xcalibur sequence. Choose the appropriate method independently.
+
+The controller records the planned analysis stages from the design.
+No contrasts means no differential-abundance stage. Scan-limited replays,
+legacy IDA sessions, failed, cancelled and interrupted runs are not
+eligible for the M1 handoff. The handoff only indicates that the
+acquisition worker finished; it does not certify RAW file closure,
+conversion, CV completeness or instrument method suitability. M1 must
+verify those prerequisites before launching analysis.
+
+No TDP analysis, MS2 scheduling or instrument sequence submission is
+performed by the controller. Multi-CV support is still M3.
+
+Run the lightweight tests:
+
+    python -m pytest -q tests/test_flashida_controller.py tests/test_flashida_experiment.py tests/test_flashida_simulation.py
