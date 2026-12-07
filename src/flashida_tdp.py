@@ -82,8 +82,11 @@ def command_for_analysis(settings, job_path, output):
     if is_wsl() and not (Path(project) / "tdp_ms1_workflow.py").is_file():
         raise ValueError(f"Update the thesis checkout to feature/flexible_ms1_workflow: {project}")
     script = wsl_python(project, str(settings["wsl-environment"]))
-    script += " -m tdp_ms1_workflow --job " + shlex.quote(linux_path(job_path))
-    script += " --out " + shlex.quote(linux_path(output))
+    # These are host-local paths constructed by FLASHApp, unlike the user-
+    # configured thesis path which must already be absolute. Resolve them
+    # before the shell changes directory to the thesis repository.
+    script += " -m tdp_ms1_workflow --job " + shlex.quote(linux_path(Path(job_path).resolve()))
+    script += " --out " + shlex.quote(linux_path(Path(output).resolve()))
     return ["bash", "-lc", script] if is_wsl() else ["wsl.exe", "--exec", "/bin/bash", "-lc", script]
 
 
@@ -133,12 +136,12 @@ def request_cancel(root):
 def run_analysis(workflow, record, settings, *, owner_root=None):
     if not ready_for_analysis(record):
         raise ValueError("A successful, full managed MS1 acquisition is required")
-    root = Path(owner_root or workflow.workflow_dir)
+    root = Path(owner_root or workflow.workflow_dir).resolve()
     folder = root / "analysis" / record["experiment_id"] / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8])
     folder.mkdir(parents=True)
     launch = {"state": "starting", "experiment_id": record["experiment_id"], "settings": settings}
     write_json(folder / "launch.json", launch)
-    pointer = Path(workflow.workflow_dir) / "active-analysis.json"
+    pointer = Path(workflow.workflow_dir).resolve() / "active-analysis.json"
     write_json(pointer, {"folder": str(folder), "experiment_id": record["experiment_id"]})
     try:
         plan = deepcopy(record["plan"])
