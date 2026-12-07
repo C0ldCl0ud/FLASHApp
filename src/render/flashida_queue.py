@@ -22,11 +22,12 @@ def append_sources(root, paths):
     return plan, len(plan["runs"]) - before
 
 
-def render_source_queue(root, running, suggested, *, browse=None):
+def render_source_queue(root, running, suggested, *, browse=None, edit_design=True):
     root = Path(root)
     plan = design.load_plan(root)
     token = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:10]
-    st.subheader("MS1 acquisition queue")
+    if edit_design:
+        st.subheader("MS1 acquisition queue")
     st.caption("Choose the spectra to replay, then annotate each acquisition. "
                "Save any pending design edits before adding more files.")
     if not running:
@@ -99,4 +100,4 @@ def render_source_queue(root, running, suggested, *, browse=None):
                     st.success(f"Added {added} MS1 file(s). Queue now contains {len(plan['runs'])} acquisition(s)."
                                if added else "The selected files are already in the acquisition queue.")
     st.caption(f"{len(plan['runs'])} acquisition(s) in the saved queue.")
-    return render_design_editor(root, plan, running)
+    return render_design_editor(root, plan, running) if edit_design else plan
