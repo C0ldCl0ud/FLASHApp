@@ -372,3 +372,110 @@ The standalone Windows regression tests use fake native engines. Physical
 multi-CV RAW and native multi-instance support with the user's exact DLL
 remain local acceptance checks. No MS2 spectra are manufactured, and M4
 remains separate.
+
+
+## M4: sample-specific targeted MS2 acquisition
+
+FLASHApp branch: feature/targeted_ms2_workflow (includes M1, M2, M3, M5).
+The thesis and FlashIDA repositories remain on feature/multi_faims_simulation.
+M4 consumes existing scientific M1 artifacts; no new native DLL or statistical
+algorithm is required.
+
+### Selection policy and sample/CV injection
+
+Open Targeted MS2 acquisition under a completed TDP analysis, then Open MS2
+preparation and review. The planner uses the master inclusion details, original
+sample/condition design and CV-specific partial-consensus membership (singleton
+CVs use the original feature). It does not infer presence from filenames, redo
+differential testing, or treat an unmeasured CV as biological absence.
+
+Defaults:
+- All three selection reasons enabled.
+- Conditional: only the condition detected in every contrasted replicate and
+  absent from every replicate of the other condition. Can instead request only
+  detected samples, or all samples measured in that CV.
+- Differential abundance: both contrasted conditions. Optional higher-abundance
+  side only (the sign of the original A/B log2FC), or all measured samples.
+- Quality-only: all measured samples, or only those with detected features.
+- Conditional and differential scope gates also restrict multiply-tagged quality
+  targets; disabling a selection reason does not bypass its scope restriction.
+  Multiple contrasts contribute a union within a reason and both scope gates
+  must pass if a target has both reasons.
+- Original master RT windows by default; optional sample-specific original
+  apex with the M1 margin when detected, master-window fallback otherwise.
+- Priority is the maximum among enabled selection reasons when original M1
+  priority settings are available. No change to master selection or inference.
+- Strict inclusion (no unrelated native IDA targets) is default. Non-strict
+  permits native background selection.
+- Optional per-injection manual exclusions and editable fresh RAW names.
+
+Native FLASHIda accepts one five-column inclusion file (mass, charge, rt_start,
+rt_end, priority) without a CV column, as documented by its method schema.
+Therefore M4 creates a separate targeted injection per selected biological
+sample and measured numeric CV. For 8 samples and 3 measured CVs this could
+be 24 injections; deselect sample/CV pairs as needed. Empty lists cannot be
+launched. Unannotated CV targets are not exported. A 0 V annotated group is
+distinct from an unannotated group.
+
+Choose an operator-validated FLASHIda MS2 template JSON. The generated method
+inherits instrument-specific scan, fragmentation and identification settings;
+it sets targeting=inclusion, strict_inclusion according to the policy,
+files.inclusion_list to an absolute path, clears target_logs, sets a single CV
+and max_cv_skip=0, and gives each injection a separate log folder.
+The template is not modified. Duration (minutes), selected mass bounds,
+precursor capacity and the bundled schema are checked; actual installed
+instrument/native compatibility still needs validation.
+
+### Operator workflow (Windows instrument PC)
+
+1. Complete managed MS1 acquisition and M1 analysis in Instrument mode.
+   The existing MS1 watcher launches Flash.exe with the operator-selected
+   method; it does not itself enforce survey-only acquisition. Use a validated
+   appropriate MS1-stage method or baseline IDA method depending on the intended
+   experiment. M2 needs native IDA decisions; conventional survey-only data
+   do not have those decisions.
+2. Select the completed analysis, configure policies, review the proposed
+   sample/CV rows and optionally exclude individual targets. Use new RAW names,
+   not the MS1 filenames. Generate the review bundle.
+3. In Xcalibur create the corresponding fresh sequence, with the appropriate
+   sample positions, LC gradient, injection volumes, and instrument methods.
+   Save the .sld in the configured RAW output folder. The newest sequence must
+   contain exactly the reviewed names, once each. No additional blanks/wash
+   rows are currently supported in this strict queue.
+4. Review the generated native methods and target files, confirm the operator
+   checkbox and arm the targeted FLASHIda acquisition. Wait for the workflow log
+   to report that it is watching the folder, then start the Xcalibur sequence.
+   FLASHApp does not create, start or stop Xcalibur sequences.
+5. The separate MS2 worker watches for fresh RAW files, launches Flash.exe for
+   each reviewed name with its frozen method, and finishes when the queue
+   completes or a run fails. The workspace acquisition lock excludes concurrent
+   MS1, simulation or analysis jobs. The approved sequence hash, method and
+   inclusion-list hashes are checked again before each native launch.
+   A changed sequence (including an automatic Xcalibur rewrite) fails explicitly.
+6. Review acquisition-result.json, RAW paths/fingerprints, returned MS2 evidence
+   and native logged identifications when available. Missing log evidence is
+   unavailable, not zero. File size/mtime stability is a safeguard, not a
+   vendor-level completion guarantee. The native scan-level identification
+   log is not a new FDR-validated offline identification analysis.
+
+Stopping FLASHApp is not an instrument emergency stop or Xcalibur stop.
+Stop the instrument/sequence separately as appropriate. For a failed or
+cancelled queue, inspect the partial state, then prepare a new bundle with
+remaining injections selected and fresh filenames. No automatic reacquisition
+or resume is performed. The parent MS1 state and analysis remain untouched.
+
+### Artifacts and simulation
+
+Each prepared bundle is under
+<analysis>/targeted_ms2/<bundle-id>/targeted-plan.json with per-injection
+inclusion.tsv, selected_targets.tsv, selection_audit.tsv, method.json,
+native_logs/ and (when run) evaluation/. The manifest records policies,
+SHA-256 input and artifact hashes, sample/CV mapping and target counts.
+The review ZIP is not a relocatable executable method package: regenerate
+on the instrument PC or explicitly remap and validate absolute paths.
+
+Simulation supports the same target-preparation UI and exports, but never
+arms physical acquisition or invents tandem spectra. Real instrument arming
+is restricted to Windows Instrument mode. Physical sample mapping, instrument
+method, LC compatibility, actual native execution and safe Xcalibur handoff
+require a local acceptance run before production use.
