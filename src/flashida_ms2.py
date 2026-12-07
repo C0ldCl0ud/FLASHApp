@@ -211,6 +211,12 @@ def select_for_sample(ctx, sample, group_id, policy):
         if not enabled:
             why.append("reason_disabled")
         row = dict(target)
+        # Preserve the M1 priority convention, but exclude disabled reasons
+        # from the maximum. Older manifests lacking the setting retain the master priority.
+        keys = {"quality": "priority-quality", "diff_abundance": "priority-diff-abundance",
+                "conditional": "priority-conditional"}
+        if allowed and enabled and all(keys[r] in ctx["manifest"]["settings"] for r in enabled):
+            row["priority"] = str(max(ctx["manifest"]["settings"][keys[r]] for r in enabled))
         if allowed and p["rt"] == "sample_apex" and detected:
             apex = group["rt"][sample][members[sample]]
             if not math.isfinite(apex) or apex < 0:
@@ -464,6 +470,31 @@ def evaluate_run(bundle, run, recorded):
         return {"state": "unavailable", "reason": str(exc)}
 
 
+def acquisition_report(folder, record=None, *, stopped=False):
+    """Read partial progress after cancellation/interruption without inventing success."""
+    from src.flashida_controller import acquisition_id
+    folder = Path(folder)
+    report = read_json(folder / "acquisition-result.json")
+    if report["state"] != "running" or record is None or record.get("bundle_id") != folder.name:
+        return report
+    manifest = read_json(folder / BUNDLE_FILE)
+    existing = {r["name"]: r for r in report["runs"]}
+    for run in manifest["runs"]:
+        if run["name"] in existing:
+            continue
+        state = record["runs"].get(acquisition_id(run["name"] + ".raw"), {"state": "waiting"})
+        entry = {"name": run["name"], "sample_id": run["sample_id"], "cv": run["cv"],
+                 "planned_targets": run["targets"], **state}
+        if entry["state"] == "complete":
+            entry["state"] = "raw_unverified"
+        elif entry["state"] == "running":
+            entry["state"] = "cancelled" if stopped else "interrupted"
+        existing[run["name"]] = entry
+    report["runs"] = [existing[r["name"]] for r in manifest["runs"]]
+    report["state"] = "cancelled" if stopped else "interrupted"
+    return report
+
+
 def execute_targeted(workflow, request):
     """Reuse the managed instrument watcher without re-running MS1 analysis."""
     from src.flashida_controller import ExperimentController, acquisition_id
@@ -505,6 +536,7 @@ def execute_targeted(workflow, request):
         write_json(result_file, report)
         return ok
     except BaseException as exc:
+        report = acquisition_report(folder, controller.record)
         report.update(state="failed", error=str(exc) or type(exc).__name__)
         write_json(result_file, report)
         raise
