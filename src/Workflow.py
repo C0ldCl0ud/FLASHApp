@@ -1105,6 +1105,11 @@ class IdaWorkflow(WorkflowManager):
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
                 )
+                from src.flashida_comparison_experiment import log_folders
+                try:
+                    prior_logs = log_folders(log_dir, name + '.raw')
+                except OSError:
+                    prior_logs = None
                 progress.update_run(run_name + '.raw', 'running', method_path=str(method_path))
                 state[run_name] = {'state': 'running', 'since': time.time()}
                 flashida.write_status(self.workflow_dir, status)
@@ -1115,8 +1120,18 @@ class IdaWorkflow(WorkflowManager):
                 state[run_name] = {'state': 'done' if done else 'failed',
                                    'since': state[run_name]['since'], 'ended': time.time()}
                 flashida.write_status(self.workflow_dir, status)
+                native_log = ""
+                try:
+                    new_logs = log_folders(log_dir, name + '.raw') - prior_logs if prior_logs is not None else set()
+                    if len(new_logs) == 1:
+                        native_log = str(next(iter(new_logs)))
+                except OSError:
+                    pass
+                if not native_log:
+                    self.logger.log(f"WARNING: No unique new native log folder for {name}; M2 comparison unavailable.")
                 progress.update_run(run_name + '.raw', 'complete' if done else 'failed',
-                                    raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir))
+                                    raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir),
+                                    native_log_directory=native_log)
                 self.logger.log(f"FLASHIda {'finished' if done else 'failed'} for '{name}.raw'.")
                 if managed and not done:
                     return False
