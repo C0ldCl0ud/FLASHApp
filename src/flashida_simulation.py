@@ -250,7 +250,8 @@ def verified_replay(folder: Path) -> dict:
     with (folder / "replay_log.tsv").open(encoding="utf-8-sig", newline="") as src, \
          (folder / "commands.tsv").open(encoding="utf-8-sig", newline="") as dst:
         producer_rows = csv.DictReader(src, delimiter="\t")
-        command_rows = csv.DictReader(dst, delimiter="\t")
+        # Native FLASHIda writes literal TSV, including quotes in tracking IDs.
+        command_rows = csv.DictReader(dst, delimiter="\t", quoting=csv.QUOTE_NONE)
         def surveys():
             for row in command_rows:
                 if row["disposition"] == "survey_echo":
@@ -262,7 +263,9 @@ def verified_replay(folder: Path) -> dict:
         previous_rt = -math.inf
         for seq, (a, b) in enumerate(zip_longest(producer_rows, surveys()), 1):
             if a is None or b is None or int(a["sequence"]) != seq or int(b["sequence"]) != seq:
-                raise ValueError("Missing or reordered replay survey")
+                raise ValueError(f"Missing or reordered replay survey at expected sequence {seq}: "
+                                 f"producer={a.get('sequence') if a else None}, "
+                                 f"consumer={b.get('sequence') if b else None}")
             cv = voltage(a, "faims_enabled", "faims_cv")
             native_source = voltage(b, "source_faims_enabled", "source_faims_cv")
             native_command = voltage(b, "faims_enabled", "faims_cv")
@@ -292,7 +295,7 @@ def summarize(folder: Path) -> dict:
     counts: dict[str, int] = {}
     ms2_count = 0
     with (folder / "commands.tsv").open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f, delimiter="\t"):
+        for row in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
             kind = row["disposition"]
             counts[kind] = counts.get(kind, 0) + 1
             if kind == "unfulfilled" and row.get("ms_level", "2") == "2":
