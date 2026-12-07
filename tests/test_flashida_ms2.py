@@ -73,7 +73,8 @@ def fixture(root):
                              mass="16000", reason="quality", conditional_contrasts="")])
     tsv(analysis / "inclusion_list" / "inclusion_list_details.tsv", targets)
     template = root / "template.json"
-    js(template, {"global": {"duration": 30}, "faims": {"cv_values": [-40, -60]},
+    js(template, {"global": {"duration": 30}, "deconvolution": {"tol": [10, 10, 10]},
+                  "faims": {"cv_values": [-40, -60]},
                   "files": {"target_logs": ["old.log"], "inclusion_list": "old.tsv"},
                   "precursor_selection": {"targeting": "none", "max_precursors": 3},
                   "ms_settings": {"ms2": {"activation": "HCD", "resolution": 120000}}})
@@ -266,3 +267,11 @@ def test_native_log_evaluation_keeps_returned_ms2_and_identification_separate(tm
     assert result["state"] == "complete"
     assert result["summary"]["matched_acquired_targets"] == 1
     assert result["summary"]["matched_logged_identified_targets"] is None
+
+
+def test_generated_method_passes_actual_bundled_schema(tmp_path):
+    from src.flashida_method import check
+    record, analysis, template = fixture(tmp_path)
+    ctx = m.read_context(record, analysis)
+    out, plan = m.make_bundle(ctx, {}, m.proposed_runs(ctx, {})[:1], template)
+    assert check(m.read_json(out / plan["runs"][0]["method"])) == []
