@@ -12,15 +12,19 @@ if not flashida.available():
     st.info('FLASHIda is a developer feature of the desktop app.')
     st.stop()
 
-from src.Workflow import IdaWorkflow, FlashidaSimulationWorkflow  # noqa: E402
+from src.Workflow import IdaWorkflow, FlashidaSimulationWorkflow, TDPAnalysisWorkflow  # noqa: E402
 from src.render import ida_runs  # noqa: E402
 from src.render.flashida_design import render_design_editor  # noqa: E402
 from src.render.flashida_progress import render_experiment_progress  # noqa: E402
 from src.flashida_acquisition import AcquisitionSession  # noqa: E402
+from src.render.flashida_tdp import render_settings, render_analysis_panel  # noqa: E402
+from src import flashida_tdp as tdp  # noqa: E402
 
 wf = IdaWorkflow()
 sim_wf = FlashidaSimulationWorkflow()
-acquisition = AcquisitionSession(wf, sim_wf)
+analysis_wf = TDPAnalysisWorkflow()
+acquisition = AcquisitionSession(wf, sim_wf, analysis_wf)
+analysis_running = analysis_wf.get_workflow_status()["running"]
 running = wf.get_workflow_status()['running']
 sim_running = sim_wf.get_workflow_status()['running']
 wf_params = wf.parameter_manager.get_parameters_from_json()
@@ -28,15 +32,27 @@ wf_params = wf.parameter_manager.get_parameters_from_json()
 st.title('FLASHIda acquisition')
 st.caption('🛠️ Developer feature · choose an instrument run or offline MS1 simulation')
 mode_key = 'flashida-acquisition-source'
-if running != sim_running:
+if analysis_running:
+    request = tdp.read_json(Path(analysis_wf.workflow_dir) / tdp.REQUEST_FILE)
+    st.session_state[mode_key] = 'Simulation' if request.get('record', {}).get('source') == 'simulation' else 'Instrument'
+elif running != sim_running:
     st.session_state[mode_key] = 'Simulation' if sim_running else 'Instrument'
 elif mode_key not in st.session_state:
     st.session_state[mode_key] = 'Instrument'
 mode = st.segmented_control(
     'Acquisition source', ['Instrument', 'Simulation'],
-    key=mode_key, disabled=running or sim_running,
+    key=mode_key, disabled=running or sim_running or analysis_running,
     help='Instrument watches a Thermo/Xcalibur sequence; Simulation replays precollected MS1-only RAW/mzML.'
 )
+render_settings(wf.workflow_dir.parent, sim_wf.parameter_manager.get_parameters_from_json(),
+                running or sim_running or analysis_running)
+selected_wf = sim_wf if mode == 'Simulation' else wf
+selected_running = sim_running if mode == 'Simulation' else running
+render_analysis_panel(selected_wf, analysis_wf, acquisition, mode.lower(),
+                      selected_running, analysis_running)
+if analysis_running:
+    save_params(params)
+    st.stop()
 if mode == 'Simulation':
     from content.FLASHIda.FLASHIdaSimulation import render_simulation
     render_experiment_progress(sim_wf, sim_running)
@@ -86,7 +102,7 @@ def start_bar() -> None:
     else:
         render_design_editor(wf.workflow_dir, plan, running, instrument=True)
         st.caption('Design metadata is optional for existing instrument-only IDA runs. '
-                   'Automatic TDP analysis is not enabled yet.')
+                   'Enable Managed MS1 experiment to use TDP analysis.')
     st.write('')
     with st.container(border=True):
         a, b = st.columns([5, 1.4], vertical_alignment='center')
@@ -95,9 +111,9 @@ def start_bar() -> None:
             started = status.get('started')
             a.markdown(
                 (f"**Running since {ida_runs._when(started)[:5]}.** " if started else '**Running.** ')
-                + 'The table shows what FLASHIda does for each run; the **Viewer** follows it live.'
+                + 'The table shows acquisition status; TDP analysis progress is shown above.'
             )
-            if b.button('⏹️ Stop', use_container_width=True):
+            if b.button('⏹️ Stop workflow', use_container_width=True):
                 try:
                     acquisition.stop('instrument')
                 except (ValueError, OSError) as exc:
