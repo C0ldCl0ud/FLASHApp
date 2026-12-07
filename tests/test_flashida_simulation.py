@@ -22,7 +22,8 @@ def test_windows_drive_to_wsl_path():
 def test_producer_command_uses_real_source_and_safely_quotes_paths(tmp_path):
     raw = tmp_path / "E coli_AA.raw"
     raw.write_bytes(b"not real MS data: command construction only")
-    with patch.object(sim, "to_wsl_path", side_effect=lambda x: "/mnt/c/" + Path(str(x)).name):
+    with patch.object(sim, "is_wsl", return_value=False), \
+         patch.object(sim, "to_wsl_path", side_effect=lambda x: "/mnt/c/" + Path(str(x)).name):
         cmd = sim.producer_command(
             project="/mnt/c/Thesis project", environment="openms-experiments",
             input_file=str(raw), run_dir=str(tmp_path / "replay output"),
@@ -66,7 +67,9 @@ def test_run_history_is_non_destructive(tmp_path):
     (root / "a").mkdir(parents=True)
     (root / "b").mkdir()
     (root / "a" / "commands.tsv").write_text("keep")
-    assert [p.name for p in sim.list_runs(tmp_path)] == ["b", "a"]
+    # Exercise the local default, not the actual WSL shared history directory.
+    with patch.object(sim, "is_wsl", return_value=False):
+        assert [p.name for p in sim.list_runs(tmp_path)] == ["b", "a"]
     assert (root / "a" / "commands.tsv").read_text() == "keep"
 
 
