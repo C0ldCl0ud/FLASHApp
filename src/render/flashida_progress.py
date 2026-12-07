@@ -38,14 +38,14 @@ def render_experiment_progress(wf, was_running):
     st.dataframe(rows, hide_index=True, width="stretch")
     if record.get("error"):
         st.error(record["error"])
-    if ready_for_analysis(record, running=running):
-        st.success("All planned acquisitions completed. TDP analysis is not started in M5.")
+    if ready_for_analysis(record):
+        st.success("All planned MS1 acquisitions completed. See TDP analysis above for downstream status.")
     elif record.get("state") == "ms1_complete" and not record.get("full_replay"):
         st.warning("Scan-limited replay completed; not eligible for full experiment analysis.")
     elif record.get("state") in ("failed", "cancelled", "interrupted"):
         st.warning("Acquisition did not finish successfully. No downstream analysis will start.")
     if record.get("managed"):
-        st.caption("Planned analysis (M1): " + " → ".join(record["analysis_stages"])
-                   + ". Conversion, analysis and inclusion-list generation are not yet executed.")
+        st.caption("Planned analysis: " + " → ".join(record["analysis_stages"])
+                   + ". Actual stages are determined by the observed CV groups.")
     with st.expander("Experiment snapshot"):
         st.json(record)
