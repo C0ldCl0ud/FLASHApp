@@ -1,104 +1,124 @@
+"""Shared top-to-bottom acquisition setup; execution remains in existing backends."""
 from pathlib import Path
-
 import streamlit as st
 
-from src import flashida
+from src import flashida, flashida_experiment as design, flashida_method
 from src.common.common import local_workspaces_dir, page_setup, save_params
-from src.workflow._log_status import classify_log_outcome
-
+from src import flashida_tdp as tdp
 
 params = page_setup()
 if not flashida.available():
-    st.info('FLASHIda is a developer feature of the desktop app.')
+    st.info("FLASHIda is a developer feature of the desktop app.")
     st.stop()
 
-from src.Workflow import IdaWorkflow  # noqa: E402
-from src.render import ida_runs  # noqa: E402
+from src.render import ida_runs
+from src.render.flashida_design import render_design_editor
+from src.render.flashida_layout import workflow_choice, render_setup_tail
+from src.render.flashida_pages import page_session, activity, active_source, render_current
+from content.FLASHIda.FLASHIdaSimulation import render_simulation_setup, render_simulation_start
 
-wf = IdaWorkflow()
-running = wf.get_workflow_status()['running']
-wf_params = wf.parameter_manager.get_parameters_from_json()
+acquisition = page_session()
+wf, sim_wf = acquisition.backends["instrument"], acquisition.backends["simulation"]
+states = activity(acquisition)
+busy = any(states.values())
+workspace = Path(wf.workflow_dir).parent
+sim_params = sim_wf.parameter_manager.get_parameters_from_json()
 
-st.title('FLASHIda acquisition')
-st.caption('🛠️ Developer feature · runs on the instrument PC')
+st.title("FLASHIda acquisition")
+st.caption("Configure one experiment from top to bottom. Inspect historical experiments on Results.")
+mode_key = "flashida-acquisition-source-radio"
+preference_key = "flashida-last-acquisition-source"
+active = active_source(acquisition, states)
+if active:
+    # Render a separate read-only label rather than mutating the source widget.
+    source = active
+    st.session_state[preference_key] = source.title()
+    st.caption(f"Acquisition source: {source.title()} (locked during execution)")
+else:
+    modes = ["Instrument", "Simulation"]
+    previous_mode = st.session_state.get(preference_key, st.session_state.get("flashida-acquisition-source", "Instrument"))
+    mode = st.radio("Acquisition source", modes, horizontal=True, key=mode_key,
+                    index=modes.index(previous_mode) if previous_mode in modes else 0)
+    st.session_state[preference_key] = mode
+    source = mode.lower()
+goal = workflow_choice(workspace, tdp.load_settings(workspace, sim_params), disabled=busy)
 
-configured = all(str(wf_params.get(k) or '').strip() for k in ('executable', 'raw-files', 'method-folder'))
-with st.expander('Instrument PC', expanded=not configured and not running):
-    if running:
-        st.caption('Stop the acquisition to change these.')
-        st.text_input('FLASHIda executable', str(wf_params.get('executable') or ''), disabled=True)
-        st.text_input('Raw file folder', str(wf_params.get('raw-files') or ''), disabled=True)
-        st.text_input('Method folder', str(wf_params.get('method-folder') or ''), disabled=True)
-    else:
-        wf.configure()
-        wf.parameter_manager.save_parameters()
-        wf_params = wf.parameter_manager.get_parameters_from_json()
-
-raw_dir = str(wf_params.get('raw-files') or '').strip()
-method_dir = str(wf_params.get('method-folder') or '').strip()
-
-st.subheader('Runs')
-st.caption('One row per acquisition: the name is the raw file name the sequence writes '
-           '(without .raw). FLASHIda is started only for raw files named here, each with '
-           'the method picked from the method folder.')
-
-
-def start_bar() -> None:
-    """Run analysis, or Stop while running. Drawn in the fragment of the runs
-    table, so its checks follow every edit of the table without a page reload."""
-    now_running = wf.get_workflow_status()['running']
-    if now_running != running:
-        # The acquisition started or ended since the page was drawn
-        st.rerun()
-    st.write('')
-    with st.container(border=True):
-        a, b = st.columns([5, 1.4], vertical_alignment='center')
-        if running:
-            status = flashida.read_status(wf.workflow_dir)
-            started = status.get('started')
-            a.markdown(
-                (f"**Running since {ida_runs._when(started)[:5]}.** " if started else '**Running.** ')
-                + 'The table shows what FLASHIda does for each run; the **Viewer** follows it live.'
-            )
-            if b.button('⏹️ Stop', use_container_width=True):
-                wf.stop_workflow()
-                st.rerun()
+if source == "simulation":
+    plan = render_simulation_setup(sim_wf, busy)
+    problems = render_setup_tail(workspace, sim_wf.parameter_manager.get_parameters_from_json(),
+                                 source, goal, disabled=busy)
+    render_simulation_start(sim_wf, acquisition, plan, problems, disabled=busy)
+else:
+    wf_params = wf.parameter_manager.get_parameters_from_json()
+    st.header("1. MS1 acquisitions")
+    st.caption("Configure expected RAW filenames and methods. Xcalibur still controls the physical sequence.")
+    configured = all(str(wf_params.get(k) or "").strip() for k in ("executable", "raw-files", "method-folder"))
+    with st.expander("Instrument PC", expanded=not configured and not busy):
+        if busy:
+            for field, label in (("executable", "FLASHIda executable"), ("raw-files", "Raw file folder"),
+                                 ("method-folder", "Method folder")):
+                st.text_input(label, str(wf_params.get(field) or ""), disabled=True)
+            st.caption("Managed MS1 experiment: " + ("yes" if wf_params.get("managed-experiment") else "no"))
         else:
-            current = wf.parameter_manager.get_parameters_from_json()
-            problems = ida_runs.start_problems(wf.workflow_dir, current)
-            # A method that fails FLASHApp's check only warns: the bundled schema
-            # may be older than the FLASHIda on this PC, so the user can override.
-            warnings = ida_runs.method_warnings(wf.workflow_dir, str(current.get('method-folder') or ''))
-            a.markdown(
-                '\n'.join(f'- {p}' for p in problems + warnings) if problems or warnings else
-                f"Watches `{str(current.get('raw-files') or '').strip()}` for the newest sequence "
-                'and the raw files it writes, and starts FLASHIda for each run of the table.'
-            )
-            override = bool(warnings) and not problems
-            if b.button('⚠️ Run anyway' if override else '🚀 Run analysis',
-                        type='secondary' if override else 'primary', use_container_width=True,
-                        disabled=bool(problems),
-                        help="Starts with the methods as they are, overriding FLASHApp's method check. "
-                             'FLASHIda checks each method itself when its run starts.' if override else None):
-                wf.start_workflow()
+            wf.configure()
+            wf.parameter_manager.save_parameters()
+            wf_params = wf.parameter_manager.get_parameters_from_json()
+    raw_dir = str(wf_params.get("raw-files") or "").strip()
+    method_dir = str(wf_params.get("method-folder") or "").strip()
+
+    def setup_footer():
+        # Keep the design and start controls inside the run-table fragment:
+        # they must see edits to the authoritative run table immediately.
+        if activity(acquisition) != states:
+            st.rerun()
+        st.header("2. Experimental design and contrasts")
+        plan = None
+        saved = design.load_plan(wf.workflow_dir, filename=design.INSTRUMENT_PLAN_FILE)
+        try:
+            plan = design.instrument_plan(saved, flashida_method.load_runs(wf.workflow_dir), raw_dir)
+        except ValueError as exc:
+            st.caption(f"Experimental design: {exc}")
+        else:
+            render_design_editor(wf.workflow_dir, plan, busy, instrument=True)
+        st.caption("Enable Managed MS1 experiment under Instrument PC for finite MS1 runs and TDP analysis. "
+                   "The existing continuous IDA watcher remains available when it is unchecked.")
+        problems = render_setup_tail(workspace, sim_wf.parameter_manager.get_parameters_from_json(),
+                                     source, goal, disabled=busy)
+        if busy:
+            st.caption("Setup locked during execution.")
+            return
+        current = wf.parameter_manager.get_parameters_from_json()
+        problems += ida_runs.start_problems(wf.workflow_dir, current)
+        if current.get("managed-experiment") is True:
+            if plan is None or plan != saved:
+                problems.append("Save the current instrument acquisition design first.")
+            else:
+                try:
+                    design.validated_plan(plan, check_files=False)
+                except ValueError as exc:
+                    problems.append(str(exc))
+        elif goal == "acquisition-and-analysis":
+            st.info("Managed MS1 experiment is off. Starting will use the existing continuous IDA watcher, "
+                    "not automatic TDP analysis.")
+        warnings = ida_runs.method_warnings(wf.workflow_dir, str(current.get("method-folder") or ""))
+        for problem in problems:
+            st.warning(problem)
+        for warning in warnings:
+            st.warning(warning)
+        override = bool(warnings) and not problems
+        if not problems:
+            st.caption(f"Watches {raw_dir} for the newest sequence and planned RAW files.")
+        if st.button("Run anyway" if override else "Start acquisition", type="secondary" if override else "primary",
+                     disabled=bool(problems), key="flashida-instrument-start"):
+            try:
+                acquisition.start("instrument")
+            except (ValueError, OSError) as exc:
+                st.error(str(exc))
+            else:
                 st.rerun()
 
-ida_runs.runs_table(wf.workflow_dir, local_workspaces_dir(st.session_state.settings), raw_dir, running,
-                    footer=start_bar, folder=method_dir)
+    ida_runs.runs_table(wf.workflow_dir, local_workspaces_dir(st.session_state.settings), raw_dir,
+                        busy, footer=setup_footer, folder=method_dir)
 
-log = Path(wf.workflow_dir, 'logs', 'minimal.log')
-if log.exists():
-    content = log.read_text(encoding='utf-8', errors='replace')
-    lines = content.splitlines()
-    # A start that ended at once (Stop was not pressed) says why, next to the button
-    failed = not running and classify_log_outcome(content) == 'error'
-    if failed:
-        reason = next((l.strip() for l in reversed(lines)
-                       if l.strip() and 'Workflow execution reported failure' not in l), '')
-        reason = reason.removeprefix('ERROR:').strip()
-        st.error(f'The last acquisition stopped: {reason}' if reason else
-                 'The last acquisition stopped with an error, see the log.')
-    with st.expander('Log', expanded=failed):
-        st.code('\n'.join(lines[-200:]), language=None)
-
+render_current(acquisition, source, states)
 save_params(params)

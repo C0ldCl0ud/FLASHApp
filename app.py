@@ -42,6 +42,8 @@ if __name__ == '__main__':
     if flashida.available():
         pages["🧠 FLASHIda"] = [
             st.Page(Path("content", "FLASHIda", "FLASHIdaAcquisition.py"), title="Acquisition", icon="⚙️"),
+            st.Page(Path("content", "FLASHIda", "FLASHIdaResults.py"), title="Results", icon="📊"),
+            st.Page(Path("content", "FLASHIda", "FLASHIdaTargetedMS2.py"), title="Targeted MS2", icon="🎯"),
             st.Page(Path("content", "FLASHIda", "FLASHIdaMethodEditor.py"), title="Method editor", icon="📝"),
             st.Page(Path("content", "FLASHIda", "FLASHIdaViewer.py"), title="Viewer", icon="👀"),
         ]

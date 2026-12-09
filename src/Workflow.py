@@ -937,10 +937,39 @@ class IdaWorkflow(WorkflowManager):
             reactive=True,
         )
 
+        self.ui.input_widget(
+            key="managed-experiment", name="Managed MS1 experiment", default=False,
+            widget_type="checkbox", reactive=True,
+            help="Require a saved biological design and finish after the planned runs. "
+                 "Leave unchecked for the existing continuous IDA watcher.",
+        )
+
     def execution(self) -> bool:
-        from src import flashida_folder, flashida_method
+        from src import flashida_method, flashida_experiment as design
+        from src.flashida_controller import ExperimentController
 
         params = self.parameter_manager.get_parameters_from_json()
+        runs = flashida_method.load_runs(self.workflow_dir)
+        managed = params.get("managed-experiment") is True
+        saved = design.load_plan(self.workflow_dir, filename=design.INSTRUMENT_PLAN_FILE)
+        try:
+            plan = design.instrument_plan(saved, runs, str(params.get("raw-files") or ""))
+            if managed:
+                if plan != saved:
+                    raise ValueError("Save the current instrument acquisition design first.")
+                plan = design.validated_plan(plan, check_files=False)
+            controller = ExperimentController(self.workflow_dir, "instrument", plan, managed=managed)
+        except ValueError as exc:
+            self.logger.log(f"ERROR: {exc}")
+            return False
+        from src.flashida_tdp import maybe_analyze, worker_settings
+        settings = worker_settings(self.workflow_dir)
+        acquired = controller.execute(lambda progress: self._acquire(params, runs, progress, managed))
+        return maybe_analyze(self, acquired, settings)
+
+    def _acquire(self, params, runs, progress, managed, *, targeted=None) -> bool:
+        from src import flashida_folder, flashida_method
+
         folder = str(params.get('method-folder') or '').strip()
 
         exe = Path(str(params.get('executable') or '').strip())
@@ -955,7 +984,6 @@ class IdaWorkflow(WorkflowManager):
             self.logger.log(f"Raw file folder '{raw_dir}' is not a folder.")
             return False
 
-        runs = flashida_method.load_runs(self.workflow_dir)
         if not runs:
             self.logger.log('Add the runs to acquire to the table first.')
             return False
@@ -1021,6 +1049,11 @@ class IdaWorkflow(WorkflowManager):
             if name.casefold() in methods:
                 self.logger.log(f"'{name}.raw' is already in the folder: FLASHIda is not started for it.")
                 state[methods[name.casefold()][0]] = {'state': 'skipped'}
+                progress.update_run(name + '.raw', 'skipped', reason='RAW file existed before start')
+        if managed and any(row['state'] == 'skipped' for row in state.values()):
+            flashida.write_status(self.workflow_dir, status)
+            self.logger.log('ERROR: Managed experiments require fresh RAW filenames; existing files were skipped.')
+            return False
 
         sequence_key = None
         self.logger.log(f"Watching '{raw_dir}' for the newest sequence and new raw files...")
@@ -1064,14 +1097,27 @@ class IdaWorkflow(WorkflowManager):
                                                encoding='utf-8')
                     except (ValueError, OSError) as e:
                         self.logger.log(f"WARNING: {e} Run '{run_name}' gets the method as it was at the start.")
-                if run_name not in status['scheduled']:
+                if targeted is not None:
+                    from src.flashida_ms2 import verify_run
+                    verify_run(targeted, run_name, method_path)
+                    if run_name not in status['scheduled']:
+                        raise ValueError(f'Targeted run {run_name} is not in the approved sequence')
+                elif run_name not in status['scheduled']:
                     self.logger.log(f"'{name}.raw' is not in the newest sequence; starting FLASHIda anyway.")
                 log_dir = flashida.method_log_dir(method_path, exe.parent)
                 flashida.remember_log_folder(self.workflow_dir, log_dir)
+                if targeted is not None:
+                    flashida.remember_log_folder(Path(self.workflow_dir).parent / 'flashida', log_dir)
                 self.logger.log(
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
                 )
+                from src.flashida_comparison_experiment import log_folders
+                try:
+                    prior_logs = log_folders(log_dir, name + '.raw')
+                except OSError:
+                    prior_logs = None
+                progress.update_run(run_name + '.raw', 'running', method_path=str(method_path))
                 state[run_name] = {'state': 'running', 'since': time.time()}
                 flashida.write_status(self.workflow_dir, status)
                 done = self.executor.run_command(
@@ -1081,5 +1127,72 @@ class IdaWorkflow(WorkflowManager):
                 state[run_name] = {'state': 'done' if done else 'failed',
                                    'since': state[run_name]['since'], 'ended': time.time()}
                 flashida.write_status(self.workflow_dir, status)
+                native_log = ""
+                try:
+                    new_logs = log_folders(log_dir, name + '.raw') - prior_logs if prior_logs is not None else set()
+                    if len(new_logs) == 1:
+                        native_log = str(next(iter(new_logs)))
+                except OSError:
+                    pass
+                if not native_log:
+                    self.logger.log(f"WARNING: No unique new native log folder for {name}; M2 comparison unavailable.")
+                progress.update_run(run_name + '.raw', 'complete' if done else 'failed',
+                                    raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir),
+                                    native_log_directory=native_log)
                 self.logger.log(f"FLASHIda {'finished' if done else 'failed'} for '{name}.raw'.")
+                if managed and not done:
+                    return False
+            if managed and progress.all_terminal:
+                return all(row['state'] == 'done' for row in state.values())
             time.sleep(self.poll_interval)
+
+
+class FlashidaSimulationWorkflow(WorkflowManager):
+    """Local developer-only replay of previously acquired MS1 spectra.
+
+    Separate from IdaWorkflow: no Xcalibur sequence, real instrument Flash.exe
+    or instrument-control libraries are involved.
+    """
+    share_cache = False
+
+    def __init__(self) -> None:
+        super().__init__("FLASHIda MS1 simulation", st.session_state["workspace"])
+        self.tool_name = "FLASHIda MS1 simulation"
+
+    def configure(self, running: bool = False) -> None:
+        from src.render.flashida_simulator_settings import render_simulator_settings
+        render_simulator_settings(self.workflow_dir, self.parameter_manager, running)
+
+    def execution(self) -> bool:
+        from src.flashida_simulation import execute_batch
+        from src.flashida_tdp import maybe_analyze, worker_settings
+        settings = worker_settings(self.workflow_dir)
+        acquired = execute_batch(self.parameter_manager.get_parameters_from_json(),
+                                 self.workflow_dir, self.logger)
+        return maybe_analyze(self, acquired, settings)
+
+
+class TDPAnalysisWorkflow(WorkflowManager):
+    """Analysis-only worker; acquisition is not replayed or restarted."""
+    share_cache = False
+
+    def __init__(self):
+        super().__init__("FLASHIda TDP analysis", st.session_state["workspace"])
+        self.tool_name = "FLASHIda TDP analysis"
+
+    def execution(self) -> bool:
+        from src.flashida_tdp import execute_request
+        return execute_request(self)
+
+
+class TargetedMS2Workflow(IdaWorkflow):
+    """Separate managed MS2 queue; preserve the parent MS1 record and analysis."""
+    share_cache = False
+
+    def __init__(self):
+        WorkflowManager.__init__(self, "FLASHIda targeted MS2", st.session_state["workspace"])
+        self.tool_name = "FLASHIda targeted MS2"
+
+    def execution(self) -> bool:
+        from src.flashida_ms2 import execute_targeted, REQUEST_FILE, read_json
+        return execute_targeted(self, read_json(Path(self.workflow_dir) / REQUEST_FILE))
