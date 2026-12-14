@@ -354,9 +354,22 @@ def _kill(proc: subprocess.Popen | None) -> None:
         proc.kill()
 
 
+DEFAULT_PREPARATION_TIMEOUT_MINUTES = 360
+
+def preparation_timeout_minutes(params: dict) -> int:
+    value = params.get("preparation-timeout-minutes", DEFAULT_PREPARATION_TIMEOUT_MINUTES)
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]+", str(value).strip()):
+        raise ValueError("MS1 preparation timeout must be a positive integer in minutes.")
+    minutes = int(value)
+    if minutes < 1:
+        raise ValueError("MS1 preparation timeout must be a positive integer in minutes.")
+    return minutes
+
+
 def execute(params: dict, workflow_dir: Path, logger) -> bool:
     if not supported_host():
         raise RuntimeError("FLASHIda MS1 simulation requires Windows or WSL with Windows interop.")
+    timeout_minutes = preparation_timeout_minutes(params)
     source = Path(str(params.get("ms1-source") or "").strip()).resolve()
     exe = Path(str(params.get("simulator-executable") or "").strip()).resolve()
     method = Path(str(params.get("simulation-method") or "").strip()).resolve()
@@ -382,7 +395,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     command = producer_command(project=project, environment=env,
                                input_file=str(source), run_dir=str(folder),
                                cv=cv, max_scans=limit, replay_mode=replay_mode)
-    meta = {"state": "preparing", "source": str(source), "method": str(method),
+    meta = {"preparation_timeout_minutes": timeout_minutes, "state": "preparing", "source": str(source), "method": str(method),
             "cv": cv, "requested_replay_mode": replay_mode, "max_scans": limit or "all", "run_directory": str(folder),
             "sample_id": str(params.get("sample-id") or ""),
             "condition": str(params.get("condition") or ""),
@@ -393,7 +406,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     write_json(folder / "simulation.json", meta)
     producer = consumer = None
     try:
-        logger.log("Preparing centroided MS1 input in WSL...")
+        logger.log(f"Preparing centroided MS1 input in WSL (timeout: {timeout_minutes} minutes)...")
         producer = subprocess.Popen(command, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True,
                                     errors="replace", bufsize=1,
@@ -402,12 +415,12 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
         write_json(folder / "simulation.json", meta)
         ready = threading.Event()
         _capture(producer, folder / "producer.log", ready)
-        deadline = time.monotonic() + 1800
+        deadline = time.monotonic() + timeout_minutes * 60
         while not ready.wait(0.2):
             if producer.poll() is not None:
                 raise RuntimeError("MS1 preparation failed; inspect producer.log.")
             if time.monotonic() > deadline:
-                raise TimeoutError("MS1 preparation exceeded 30 minutes.")
+                raise TimeoutError(f"MS1 preparation exceeded {timeout_minutes} minutes.")
         if not (folder / "replay-plan.json").is_file():
             raise RuntimeError("Producer did not publish the M3 replay plan; update the thesis checkout.")
         logger.log("Starting FLASHIda standalone native acquisition simulator...")
