@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.flashida_simulation import is_wsl
+from src.flashida_simulation import is_wsl, preparation_timeout_minutes, DEFAULT_PREPARATION_TIMEOUT_MINUTES
 
 
 def settings_fields(on_wsl):
@@ -23,6 +23,9 @@ def settings_fields(on_wsl):
          "Environment containing the thesis MS1 replay producer."),
         ("scan-limit", "Maximum MS1 scans (blank = full file)", "",
          "Use 100 for a quick test. Blank replays all MS1 scans."),
+        ("preparation-timeout-minutes", "MS1 preparation timeout (minutes)",
+         str(DEFAULT_PREPARATION_TIMEOUT_MINUTES),
+         "Maximum preparation time per file, including conversion, FAIMS separation and centroiding."),
         ("simulation-output-root", "Simulation output folder",
          "/mnt/c/flashida_sim/flashapp_runs" if on_wsl else "",
          "Use a Windows-mounted drive for the replay transport."),
@@ -72,6 +75,7 @@ def render_simulator_settings(root, pm, running=False):
         st.caption("Save after changing settings. Saved values are restored after runs and restarts.")
     if save and not running:
         try:
+            preparation_timeout_minutes(values)
             # Merge only these fields, preserving unrelated workflow parameters.
             latest = pm.read_parameters_strict()
             latest.update({key: value.strip() for key, value in values.items()})
