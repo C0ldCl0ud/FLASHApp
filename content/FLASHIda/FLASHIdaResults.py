@@ -3,7 +3,7 @@ import streamlit as st
 from src import flashida
 from src.common.common import page_setup, save_params
 from src.flashida_controller import ready_for_analysis
-from src.render.flashida_pages import page_session, activity, choose_experiment, render_record
+from src.render.flashida_pages import page_session, activity, choose_experiment, render_record, render_experiment_download
 from src.render.flashida_tdp import render_analysis_panel, render_settings
 from content.FLASHIda.FLASHIdaSimulation import _show_results
 
@@ -22,6 +22,7 @@ if record:
     source = record["source"]
     wf = session.backends[source]
     render_record(record)
+    render_experiment_download(wf.workflow_dir, record, busy)
     if source == "simulation":
         st.subheader("Native replay results")
         _show_results(wf, record)
