@@ -24,6 +24,7 @@ DEFAULT_SETTINGS = {
     "wsl-project": "/mnt/c/Users/langm/PycharmProjects/TDP_master_thesis" if is_wsl() else "",
     "wsl-environment": "openms-experiments",
     "faims-mode": "auto", "min-mass-da": 0.0, "min-charge": 0,
+    "flashdeconv-threads": 1,
     "rt-filter-enabled": False, "rt-min-minutes": 5.0, "rt-max-minutes": 30.0,
     "rt-alignment": "pose", "coverage-mode": "partial",
     "q-threshold": 0.05, "abs-log2fc-threshold": 0.58,
