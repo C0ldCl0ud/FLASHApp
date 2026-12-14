@@ -15,6 +15,7 @@ def render_settings(workspace, simulation_params, disabled, *, requested_mode=No
     rt = f"{s['rt-min-minutes']:g}–{s['rt-max-minutes']:g} min" if s["rt-filter-enabled"] else "full RT range"
     st.caption(f"Saved: {s['min-mass-da']:g} Da · charge {s['min-charge']} · {rt} · "
                f"Qscore ≥ {s['min-qscore']:g} · top {100*s['top-fraction']:g}% · "
+               f"{s['flashdeconv-threads']} FLASHDeconv thread(s) · "
                f"{s['rt-alignment']} alignment · {s['execution-mode']}")
     with st.expander("TDP analysis settings", expanded=False):
         st.caption("Shared for instrument and simulation. Save changes before starting acquisition or analysis.")
@@ -38,6 +39,9 @@ def render_settings(workspace, simulation_params, disabled, *, requested_mode=No
             a, b = st.columns(2)
             s["min-mass-da"] = a.number_input("Minimum mass (Da; 0 = native default)", min_value=0., value=float(s["min-mass-da"]), disabled=disabled)
             s["min-charge"] = b.number_input("Minimum charge (0 = native default)", min_value=0, value=int(s["min-charge"]), disabled=disabled)
+            s["flashdeconv-threads"] = st.number_input("FLASHDeconv threads", min_value=1,
+                value=int(s["flashdeconv-threads"]), step=1, disabled=disabled,
+                help="Threads per FLASHDeconv invocation; samples and FAIMS groups remain sequential.")
             s["rt-filter-enabled"] = st.checkbox("Enable retention-time filtering", value=s["rt-filter-enabled"], disabled=disabled)
             a, b = st.columns(2)
             s["rt-min-minutes"] = a.number_input("RT min (minutes)", min_value=0., value=float(s["rt-min-minutes"]), disabled=disabled)
