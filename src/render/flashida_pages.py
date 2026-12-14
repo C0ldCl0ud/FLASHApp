@@ -195,3 +195,51 @@ def render_current(session, source, previous):
                 st.rerun()
     st.page_link("content/FLASHIda/FLASHIdaResults.py", label="Open experiment results")
     render_log(session.analysis if states["analysis"] else wf)
+
+
+def experiment_zip(root, record):
+    """Export experiment-owned artifacts only, never input data or shared caches."""
+    import io
+    import json
+    import zipfile
+
+    buffer = io.BytesIO()
+    allowed = {".json", ".tsv", ".csv", ".log", ".txt", ".ini", ".xml", ".png", ".svg", ".pdf"}
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("experiment-state.json", json.dumps(record, indent=2))
+        def add_tree(folder, prefix):
+            folder = Path(folder)
+            if not folder.is_dir():
+                return
+            for file in sorted(folder.rglob("*")):
+                relative = file.relative_to(folder)
+                if any(part.lower() in {"cache", ".cache", "scans", "share", "bin"} for part in relative.parts):
+                    continue
+                if any(p.is_symlink() for p in (file, *file.parents) if p != folder and folder in p.parents):
+                    continue
+                if file.is_file() and file.suffix.lower() in allowed:
+                    archive.write(file, (Path(prefix) / relative).as_posix())
+        for index, run in enumerate(record["runs"].values(), 1):
+            for field, kind in (("directory", "simulation"), ("native_log_directory", "native_logs")):
+                if run.get(field):
+                    add_tree(run[field], f"{kind}/run_{index:03d}")
+        for folder in tdp.analysis_dirs(root, record["experiment_id"]):
+            add_tree(folder, f"analysis/{folder.name}")
+    return buffer.getvalue()
+
+
+def render_experiment_download(root, record, busy):
+    """Prepare on demand rather than compressing on every page refresh."""
+    key = "experiment-zip-" + record["experiment_id"]
+    st.caption("Export all saved acquisition and analysis attempts for this experiment, "
+               "including comparisons and parameter snapshots. RAW/mzML and caches are excluded.")
+    if st.button("Prepare all results ZIP", key=key, disabled=busy):
+        try:
+            with st.spinner("Compressing experiment results..."):
+                data = experiment_zip(root, record)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not export experiment: {exc}")
+        else:
+            st.download_button("Download all experiment results (.zip)", data=data,
+                               file_name=f"flashida-{record['experiment_id'][:8]}-results.zip",
+                               mime="application/zip", key=key + "-download", on_click="ignore")
