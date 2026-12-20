@@ -118,75 +118,10 @@ def producer_command(*, project: str, environment: str, input_file: str,
     return ["bash", "-lc", script] if is_wsl() else ["wsl.exe", "--exec", "/bin/bash", "-lc", script]
 
 
-def design_command(*, project: str, environment: str, raw_dir: str,
-                   design_dir: str) -> list[str]:
-    if not Path(raw_dir).is_dir():
-        raise ValueError("Experimental input folder does not exist.")
-    root = Path(design_dir)
-    if any((root / f).exists() for f in ("design.tsv", "run_metadata.tsv", "contrast.tsv")):
-        raise FileExistsError("Design files already exist; refusing to overwrite.")
-    script = (wsl_python(project, environment) +
-              " -m tdp_experiment_design init --input-dir " +
-              shlex.quote(to_wsl_path(Path(raw_dir).resolve())) +
-              " --out " + shlex.quote(to_wsl_path(root.resolve())) +
-              " --preset ecoli-aa-gd")
-    return ["bash", "-lc", script] if is_wsl() else ["wsl.exe", "--exec", "/bin/bash", "-lc", script]
-
-
-def create_experiment_design(*, project: str, environment: str, raw_dir: str,
-                             design_dir: str) -> dict:
-    command = design_command(project=project, environment=environment,
-                             raw_dir=raw_dir, design_dir=design_dir)
-    if not supported_host():
-        raise RuntimeError("The design action requires local FLASHApp on Windows or WSL.")
-    result = subprocess.run(command, capture_output=True, text=True,
-                            errors="replace", timeout=180, check=False)
-    if result.returncode:
-        raise RuntimeError((result.stdout + "\n" + result.stderr)[-3500:])
-    root = Path(design_dir)
-    if not (root / "design.tsv").is_file() or not (root / "run_metadata.tsv").is_file():
-        raise RuntimeError("Design tool completed without its two expected output files.")
-    with (root / "design.tsv").open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(f, delimiter="\t"))
-    replicate_ids: dict[str, set[str]] = {}
-    for row in rows:
-        condition = row.get("MSstats_Condition", "")
-        replicate = row.get("MSstats_BioReplicate", "")
-        if condition and replicate:
-            replicate_ids.setdefault(condition, set()).add(replicate)
-    contrast = root / "contrast.tsv"
-    # The Welch test requires at least two biological replicates on each side.
-    # A partially discovered design remains useful as a draft, but must not
-    # silently create a contrast which the analysis cannot test.
-    if all(len(replicate_ids.get(name, ())) >= 2 for name in ("acetate", "glucose")):
-        with contrast.open("x", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f, delimiter="\t", lineterminator="\n")
-            writer.writerow(["contrast_id", "condition_a", "condition_b"])
-            writer.writerow(["glucose_vs_acetate", "glucose", "acetate"])
-    return {"runs": len(rows), "conditions": sorted(replicate_ids),
-            "replicates_by_condition": {name: len(replicates) for name, replicates
-                                         in sorted(replicate_ids.items())},
-            "contrast_created": contrast.exists(), "directory": str(root),
-            "output": result.stdout[-4000:]}
-
-
 def write_json(path: Path, data: dict) -> None:
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
-
-
-def read_display_bytes(path: Path) -> bytes | None:
-    """Best-effort UI snapshot of a replay file on shared Windows/WSL storage.
-
-    Windows can replace a status file between any existence check and read,
-    or the NTFS mount can temporarily report ENODATA. The next UI refresh can
-    try again. Never use this tolerant reader for replay-completion validation.
-    """
-    try:
-        return Path(path).read_bytes()
-    except OSError:
-        return None
 
 
 def read_run(folder: Path) -> dict:
@@ -493,51 +428,6 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
                     prune_exited_marker(Path(pid_dir) / str(child.pid))
         meta["ended_utc"] = datetime.now(timezone.utc).isoformat()
         write_json(folder / "simulation.json", meta)
-
-
-def stop_children(folder: Path) -> None:
-    """Terminate only the processes recorded for this run; reject reused PIDs."""
-    if not supported_host():
-        return
-    import psutil
-
-    data = read_run(folder)
-    for key, needle in (("producer_pid", "tdp_instrument_simulator"),
-                        ("consumer_pid", "flash.simulator.exe")):
-        pid = data.get(key)
-        if not isinstance(pid, int):
-            continue
-        try:
-            p = psutil.Process(pid)
-            command = " ".join(p.cmdline()).lower()
-            run_marker = (to_windows_path(folder) if is_wsl() and
-                          key == "consumer_pid" else to_wsl_path(folder)
-                          if os.name == "nt" and key == "producer_pid"
-                          else str(folder)).lower()
-            if needle not in command or run_marker not in command:
-                continue
-            if is_wsl():
-                os.killpg(pid, signal.SIGTERM)
-            else:
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                               capture_output=True, timeout=10, check=False)
-        except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
-            continue
-
-
-
-def execute_batch(params: dict, workflow_dir: Path, logger) -> bool:
-    """Replay exactly the per-file plan that also generates the OpenMS design.
-
-    A failed file stops the batch; successful files and acquisition logs remain
-    available. No MS2 commands are converted into spectra or identifications.
-    """
-    from src.targeted_acquisition.experiment import load_plan, validated_plan
-    from src.targeted_acquisition.controller import ExperimentController
-    plan = validated_plan(load_plan(workflow_dir))
-    controller = ExperimentController(workflow_dir, "simulation", plan,
-                                      full_replay=not str(params.get("scan-limit") or "").strip())
-    return controller.execute(lambda progress: _execute_batch(params, workflow_dir, logger, plan, progress))
 
 
 def _execute_batch(params, workflow_dir, logger, plan, progress):

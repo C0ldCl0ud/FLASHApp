@@ -1,4 +1,4 @@
-"""Managed instrument watcher recovered from the thesis acquisition branch."""
+"""Shared instrument watcher; managed experiments add strict checks and progress."""
 import json
 from pathlib import Path
 import time
@@ -8,12 +8,7 @@ from src import flashida
 class InstrumentAcquisition:
     poll_interval = 1.0
 
-    def _acquire(self, params, runs, progress, managed, *, targeted=None) -> bool:
-        from src.instrument_ownership import instrument_ownership
-        with instrument_ownership():
-            return self._acquire_owned(params, runs, progress, managed, targeted=targeted)
-
-    def _acquire_owned(self, params, runs, progress, managed, *, targeted=None) -> bool:
+    def _acquire(self, params, runs, progress=None, managed=False, *, targeted=None) -> bool:
         from src import flashida_folder, flashida_method
 
         folder = str(params.get('method-folder') or '').strip()
@@ -97,7 +92,8 @@ class InstrumentAcquisition:
             if name.casefold() in methods:
                 self.logger.log(f"'{name}.raw' is already in the folder: FLASHIda is not started for it.")
                 state[methods[name.casefold()][0]] = {'state': 'skipped'}
-                progress.update_run(name + '.raw', 'skipped', reason='RAW file existed before start')
+                if progress is not None:
+                    progress.update_run(name + '.raw', 'skipped', reason='RAW file existed before start')
         if managed and any(row['state'] == 'skipped' for row in state.values()):
             flashida.write_status(self.workflow_dir, status)
             self.logger.log('ERROR: Managed experiments require fresh RAW filenames; existing files were skipped.')
@@ -160,12 +156,13 @@ class InstrumentAcquisition:
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
                 )
-                from src.targeted_acquisition.comparison_experiment import log_folders
-                try:
-                    prior_logs = log_folders(log_dir, name + '.raw')
-                except OSError:
-                    prior_logs = None
-                progress.update_run(run_name + '.raw', 'running', method_path=str(method_path))
+                if progress is not None:
+                    from src.targeted_acquisition.comparison_experiment import log_folders
+                    try:
+                        prior_logs = log_folders(log_dir, name + '.raw')
+                    except OSError:
+                        prior_logs = None
+                    progress.update_run(run_name + '.raw', 'running', method_path=str(method_path))
                 state[run_name] = {'state': 'running', 'since': time.time()}
                 flashida.write_status(self.workflow_dir, status)
                 done = self.executor.run_command(
@@ -175,18 +172,19 @@ class InstrumentAcquisition:
                 state[run_name] = {'state': 'done' if done else 'failed',
                                    'since': state[run_name]['since'], 'ended': time.time()}
                 flashida.write_status(self.workflow_dir, status)
-                native_log = ""
-                try:
-                    new_logs = log_folders(log_dir, name + '.raw') - prior_logs if prior_logs is not None else set()
-                    if len(new_logs) == 1:
-                        native_log = str(next(iter(new_logs)))
-                except OSError:
-                    pass
-                if not native_log:
-                    self.logger.log(f"WARNING: No unique new native log folder for {name}; M2 comparison unavailable.")
-                progress.update_run(run_name + '.raw', 'complete' if done else 'failed',
-                                    raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir),
-                                    native_log_directory=native_log)
+                if progress is not None:
+                    native_log = ""
+                    try:
+                        new_logs = log_folders(log_dir, name + '.raw') - prior_logs if prior_logs is not None else set()
+                        if len(new_logs) == 1:
+                            native_log = str(next(iter(new_logs)))
+                    except OSError:
+                        pass
+                    if not native_log:
+                        self.logger.log(f"WARNING: No unique new native log folder for {name}; M2 comparison unavailable.")
+                    progress.update_run(run_name + '.raw', 'complete' if done else 'failed',
+                                        raw_path=str(Path(raw_dir, name + '.raw')), log_directory=str(log_dir),
+                                        native_log_directory=native_log)
                 self.logger.log(f"FLASHIda {'finished' if done else 'failed'} for '{name}.raw'.")
                 if managed and not done:
                     return False

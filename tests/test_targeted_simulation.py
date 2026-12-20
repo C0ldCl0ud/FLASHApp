@@ -123,18 +123,3 @@ def test_wsl_runs_remain_on_shared_ntfs_even_if_flashapp_workspace_is_on_ext4():
         root = sim.run_root(Path("/home/langm/workspace"),
                             {"simulation-output-root": r"C:\flashida_sim\custom"})
         assert str(root) == "/mnt/c/flashida_sim/custom"
-
-
-def test_display_snapshot_handles_missing_and_temporarily_unreadable_files(tmp_path):
-    import errno
-    path = tmp_path / "consumer_status.json"
-    assert sim.read_display_bytes(path) is None
-    path.write_bytes(b'{"state":"running"}')
-    assert sim.read_display_bytes(path) == b'{"state":"running"}'
-    for failure in (FileNotFoundError(errno.ENOENT, "replaced"),
-                    OSError(errno.ENODATA, "No data available")):
-        with patch.object(Path, "read_bytes", side_effect=failure):
-            assert sim.read_display_bytes(path) is None
-    assert sim.read_display_bytes(path) == b'{"state":"running"}'
-    path.write_bytes(b"")
-    assert sim.read_display_bytes(path) == b""

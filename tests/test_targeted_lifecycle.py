@@ -1,4 +1,4 @@
-"""Cross-process ownership and failure handling without an instrument."""
+"""Process-tree cancellation and identity handling without an instrument."""
 import json
 import subprocess
 import sys
@@ -7,35 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 import psutil
 import pytest
-from src import instrument_ownership as ownership
 from src.workflow.process_state import register_process_marker, stop_owned_process_tree, prune_exited_marker
-
-
-def test_instrument_lock_shared_across_processes(tmp_path):
-    lock = tmp_path/"instrument.lock"
-    with patch.object(ownership,"lock_path",return_value=lock), patch.object(ownership,"check_no_native_controller"):
-        with ownership.instrument_ownership():
-            code = ("from src import instrument_ownership as o; from pathlib import Path; "
-                    "o.lock_path=lambda:Path(" + repr(str(lock)) + "); "
-                    "o.check_no_native_controller=lambda:None; "
-                    "exec('with o.instrument_ownership(): pass')")
-            result = subprocess.run([sys.executable,"-c",code],capture_output=True,text=True,timeout=10)
-            assert result.returncode != 0
-            assert "owns the instrument" in result.stderr
-        with ownership.instrument_ownership():
-            pass
-
-
-def test_native_controller_guard_releases_lock_after_error(tmp_path):
-    lock = tmp_path/"instrument.lock"
-    with patch.object(ownership,"lock_path",return_value=lock):
-        with patch.object(ownership,"check_no_native_controller",side_effect=RuntimeError("busy")):
-            with pytest.raises(RuntimeError,match="busy"):
-                with ownership.instrument_ownership():
-                    pytest.fail("busy instrument acquired")
-        with patch.object(ownership,"check_no_native_controller"):
-            with ownership.instrument_ownership():
-                pass
 
 
 def test_stop_owned_tree_tracks_and_terminates_native_descendant(tmp_path):
