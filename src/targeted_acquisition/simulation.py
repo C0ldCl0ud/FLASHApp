@@ -1,4 +1,4 @@
-"""Local Windows/WSL MS1 replay for the hidden developer FLASHIda interface."""
+"""Local Windows/WSL MS1 replay for targeted acquisition."""
 from __future__ import annotations
 
 import csv
@@ -315,15 +315,14 @@ def summarize(folder: Path) -> dict:
         for row in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
             kind = row["disposition"]
             counts[kind] = counts.get(kind, 0) + 1
-            if kind == "unfulfilled" and row.get("ms_level", "2") == "2":
+            if kind == "unfulfilled" and row["ms_level"] == "2":
                 ms2_count += 1
     result = {"consumer_state": status.get("state"),
             "scans_received": int(status.get("last_received_sequence", 0)),
             "scans_completed": int(status.get("last_completed_sequence", 0)),
             "commands_by_disposition": counts,
             "ms2_requests_unfulfilled": ms2_count}
-    if (folder / "replay-plan.json").is_file():
-        result.update(verified_replay(folder))
+    result.update(verified_replay(folder))
     return result
 
 
@@ -433,7 +432,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     write_json(folder / "simulation.json", meta)
     producer = consumer = None
     try:
-        logger.log("Preparing centroided MS1 input in WSL...")
+        logger.log("Preparing centroided MS1 input...")
         producer = tracked_spawn(command, pid_dir, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True,
                                     errors="replace", bufsize=1,
@@ -449,7 +448,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
             if time.monotonic() > deadline:
                 raise TimeoutError("MS1 preparation exceeded 30 minutes.")
         if not (folder / "replay-plan.json").is_file():
-            raise RuntimeError("Producer did not publish the M3 replay plan; update the bundled simulator producer.")
+            raise RuntimeError("Producer did not publish the required replay plan; update the bundled simulator producer.")
         logger.log("Starting FLASHIda standalone native acquisition simulator...")
         meta["state"] = "running"
         consumer = tracked_spawn(consumer_command(exe, folder), pid_dir,
@@ -470,7 +469,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
             raise RuntimeError(f"Simulation exited: producer={producer.returncode}, "
                                f"consumer={consumer.returncode}")
         if not (folder / "replay-consumer.json").is_file():
-            raise RuntimeError("Simulator did not publish M3 completion; install the updated Flash.Simulator.exe.")
+            raise RuntimeError("Simulator did not publish required completion receipt; install the updated Flash.Simulator.exe.")
         stats = summarize(folder)
         if stats["consumer_state"] != "complete" or (
                 stats["scans_completed"] != stats["scans_received"]):

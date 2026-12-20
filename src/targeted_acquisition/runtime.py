@@ -1,6 +1,7 @@
 """Local runtime checks for targeted acquisition; never contact the instrument."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import tempfile
 
 TOOLS = ("FileConverter", "FileFilter", "IonMobilityBinning", "PeakPickerHiRes", "FLASHDeconv", "FLASHQuantConsensus")
 SOURCE_COMMIT = "13c724aa6e9f25f65f973db2584a942e89c0609d"
-SIMULATOR_COMMIT = "e4910bfa3631d32c37dd2f6dcb41011af8f6660c"
+SIMULATOR_COMMIT = "4f3fef7379f4f03852851d81fdad79b4c3bf602e"
 
 
 def bundled_simulator():
@@ -40,9 +41,23 @@ def check_runtime(settings, *, simulation=False, simulator=""):
         except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
             findings.append({"component":tool,"ok":False,"detail":str(exc)})
     if simulation:
-        candidate = Path(simulator or bundled_simulator())
-        ok = candidate.is_file() and candidate.name.casefold() == "flash.simulator.exe"
-        findings.append({"component":"FlashIDA simulator","ok":ok,"detail":str(candidate) if ok else "Select matching Flash.Simulator.exe"})
+        candidate = Path(simulator or bundled_simulator()).expanduser()
+        try:
+            from .simulation import is_wsl, to_wsl_path
+            if is_wsl() and simulator and not candidate.is_absolute():
+                candidate = Path(to_wsl_path(simulator))
+            candidate = candidate.resolve()
+            if not candidate.is_file() or candidate.name.casefold() != "flash.simulator.exe":
+                raise ValueError("Select matching Flash.Simulator.exe")
+            if os.name != "nt" and not is_wsl():
+                raise ValueError("Simulator requires Windows or WSL")
+            result = subprocess.run([str(candidate), "--check-runtime"], cwd=candidate.parent,
+                                    capture_output=True, text=True, errors="replace", timeout=60)
+            if result.returncode or "Required exports present" not in result.stdout:
+                raise ValueError("Simulator runtime check failed: " + (result.stderr or result.stdout)[-1500:])
+            findings.append({"component":"FlashIDA simulator","ok":True,"detail":result.stdout.strip()})
+        except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
+            findings.append({"component":"FlashIDA simulator","ok":False,"detail":str(exc)})
     return findings
 
 

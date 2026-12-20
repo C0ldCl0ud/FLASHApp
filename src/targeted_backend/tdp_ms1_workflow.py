@@ -94,7 +94,12 @@ def input_rows(plan):
 def write_design(rows, converted, contrasts, destination):
     from tdp_experiment_design import DESIGN_COLUMNS, RUN_COLUMNS, Experiment, validate_experiment, write_experiment
     destination.mkdir(parents=True, exist_ok=True)
-    relative = lambda p: Path(os.path.relpath(p, destination)).as_posix()
+    def relative(p):
+        try:
+            return Path(os.path.relpath(p, destination)).as_posix()
+        except ValueError:
+            # Windows cannot express a relative path across drive letters.
+            return Path(p).resolve().as_posix()
     design, metadata = [], []
     for index, ((source, sample, condition, rep), mzml) in enumerate(zip(rows, converted, strict=True), 1):
         mzml_path = relative(mzml)

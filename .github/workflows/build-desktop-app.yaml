@@ -191,8 +191,8 @@ jobs:
         [[ "$RUNTIME_RUN" =~ ^[0-9]+$ ]]
         gh run view "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS --json conclusion,headBranch --jq 'select(.conclusion=="success" and .headBranch=="build/phase-containers-windows") | .conclusion' | grep -qx success
         gh run download "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS -n openms-phase-containers-windows-x64 -D targeted-native
-        gh run download 50651403371 -R C0ldCl0ud/FlashIDA -n flashida-simulator-managed-exe -D targeted-simulator
-        python electron/scripts/stage-targeted-runtime.py targeted-native targeted-simulator/Flash.Simulator.exe electron/payload --simulator-source e4910bfa3631d32c37dd2f6dcb41011af8f6660c
+        gh run download 50663341333 -R C0ldCl0ud/FlashIDA -n flashida-simulator-managed-exe -D targeted-simulator
+        python electron/scripts/stage-targeted-runtime.py targeted-native targeted-simulator/Flash.Simulator.exe electron/payload --simulator-source 4f3fef7379f4f03852851d81fdad79b4c3bf602e
         echo "TOPP_TOOLS=$TOPP_TOOLS FLASHQuantConsensus FileFilter PeakPickerHiRes IonMobilityBinning" >> "$GITHUB_ENV"
     - name: Stage the .NET runtime for Thermo .raw files
       # FileConverter's built-in .raw reader, which convert_to_mzml names on
@@ -283,6 +283,7 @@ jobs:
       run: |
         cd "$APP_PAYLOAD"
         python-3.11/python.exe -c 'from src.targeted_acquisition.runtime import verify_bundled_runtime; verify_bundled_runtime(".")'
+        OPENMS_DATA_PATH="$(cygpath -w "$PWD/share/OpenMS")" ./openms/bin/Flash.Simulator.exe --check-runtime
     - name: Smoke test the app
       # Launches the app, which exits 0 once the page has created a workspace.
       run: |

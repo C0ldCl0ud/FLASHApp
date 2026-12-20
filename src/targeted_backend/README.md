@@ -7,7 +7,7 @@ eight E. coli samples across four FAIMS CVs). No separate checkout required.
 Requires numpy, scipy, matplotlib, pyopenms and compatible OpenMS tools
 on PATH (or configured executable paths), including FLASHQuantConsensus
 with -out_membership from t0mdavid-m/OpenMS PR #16 or a later compatible build.
-Run in a Linux/WSL environment; spectral aliases require symlink support.
+Run using the bundled Windows CPython or a Linux/WSL development environment. Windows aliases use hard links with a copy fallback; Linux uses symbolic links.
 Default MBR FDR 0.01; downstream statistics default to direct-only.
 Native MBR and statistical MBR policy are independent settings.
 

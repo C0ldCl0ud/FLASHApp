@@ -60,6 +60,11 @@ def render_ms2(workflow, root):
                     if workflow.run_id == parent:
                         raise ValueError("Targeted MS2 was not started")
                 except (ValueError,OSError,KeyError) as exc:
+                    # An unsuccessful launch must not leave a reviewed request armed.
+                    stored = workflow.parameter_manager.read_parameters_strict()
+                    if stored.pop("targeted-ms2-request", None) is not None:
+                        workflow.parameter_manager.write_parameters(stored)
+                    st.session_state.pop(workflow.parameter_manager.param_prefix+"targeted-ms2-request", None)
                     st.error(str(exc))
                 else:
                     st.switch_page(str(workflow.run_page))

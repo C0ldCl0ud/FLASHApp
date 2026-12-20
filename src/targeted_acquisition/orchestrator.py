@@ -44,7 +44,6 @@ def plan_from_workflow(workflow):
 
 def execute_experiment(workflow):
     import sys
-    import shutil
     backend = str(Path(__file__).resolve().parents[1] / "targeted_backend")
     if backend not in sys.path:
         sys.path.insert(0, backend)
@@ -52,9 +51,6 @@ def execute_experiment(workflow):
     mode, plan, queue = plan_from_workflow(workflow)
     p = dict(workflow.params)
     settings = effective_settings(p)
-    for key, value in settings.items():
-        if key.endswith("-executable") and not shutil.which(value):
-            raise ValueError(f"Native executable unavailable: {key}: {value}")
     from .runtime import check_runtime, bundled_simulator
     if mode == "simulation" and not p.get("simulator-executable"):
         p["simulator-executable"] = bundled_simulator()

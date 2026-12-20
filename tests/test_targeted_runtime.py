@@ -40,3 +40,15 @@ def test_staging_rejects_incomplete_native_runtime(tmp_path):
     (native/"SHA256SUMS.txt").write_text("")
     with pytest.raises(ValueError,match="missing tools"):
         module.stage(native,tmp_path/"Flash.Simulator.exe",tmp_path/"payload",runtime.SIMULATOR_COMMIT)
+
+
+def test_simulator_rejects_old_executable(tmp_path):
+    exe=tmp_path/"Flash.Simulator.exe"
+    exe.write_bytes(b"stub")
+    with patch.object(runtime.shutil,"which",return_value=None), \
+         patch.object(runtime,"os",SimpleNamespace(name="nt")), \
+         patch.object(runtime.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="old help",stderr="")) as run:
+        result=runtime.check_runtime({},simulation=True,simulator=str(exe))
+    assert not result[-1]["ok"]
+    assert run.call_args.args[0][-1]=="--check-runtime"
+

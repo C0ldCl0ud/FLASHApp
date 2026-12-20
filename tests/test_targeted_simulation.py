@@ -49,17 +49,15 @@ def test_producer_rejects_bad_inputs(tmp_path):
         sim.producer_command(**dict(base, input_file=str(tmp_path / "missing.raw")))
 
 
-def test_summary_counts_unfulfilled_commands(tmp_path):
+def test_summary_requires_complete_replay_contract(tmp_path):
     (tmp_path / "consumer_status.json").write_text(json.dumps({
         "state": "complete", "last_received_sequence": 2,
         "last_completed_sequence": 2}), encoding="utf-8")
     (tmp_path / "commands.tsv").write_text(
-        "sequence\tdisposition\n1\tsurvey_echo\n1\tunfulfilled\n"
-        "1\tunfulfilled\n2\tsurvey_echo\n", encoding="utf-8")
-    stats = sim.summarize(tmp_path)
-    assert stats["scans_completed"] == 2
-    assert stats["ms2_requests_unfulfilled"] == 2
-    assert stats["commands_by_disposition"]["survey_echo"] == 2
+        "sequence\tdisposition\tms_level\n1\tsurvey_echo\t1\n1\tunfulfilled\t2\n",
+        encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        sim.summarize(tmp_path)
 
 
 def test_run_history_is_non_destructive(tmp_path):
