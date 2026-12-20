@@ -20,6 +20,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install numpy scipy matplotlib pytest
-      - run: python -m compileall -q src/targeted_backend src/python-tools/targeted_stage.py src/TargetedAcquisitionWorkflow.py content/TargetedAcquisition
-      - run: python -m pytest -q tests/test_targeted_backend.py tests/test_targeted_sample_design.py
+      - run: python -m pip install numpy scipy matplotlib pytest pandas jsonschema psutil
+      - run: python -m compileall -q src/targeted_backend src/targeted_acquisition src/python-tools/targeted_stage.py src/TargetedAcquisitionWorkflow.py content/TargetedAcquisition
+      - run: python -m pytest -q tests/test_targeted*.py
