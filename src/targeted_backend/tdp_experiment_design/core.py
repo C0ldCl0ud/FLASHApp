@@ -25,7 +25,6 @@ RUN_COLUMNS = (
     "instrument", "method", "acquisition_date", "batch", "results_dir",
     "parent_run_id",
 )
-MAP_COLUMNS = ("file_stem", "sample_id", "condition", "biological_replicate")
 ACQUISITION_TYPES = {"MS1_ONLY", "TARGETED_MS2", "UNKNOWN"}
 
 
@@ -34,13 +33,6 @@ class Experiment:
     """UI-ready and serializable plain-string tables, not a pyOpenMS object."""
     design_rows: list[dict[str, str]] = field(default_factory=list)
     run_rows: list[dict[str, str]] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class DiscoveredRun:
-    stem: str
-    raw: Path | None = None
-    mzml: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -69,125 +61,6 @@ class ValidationReport:
                 "errors": sum(i.severity == "error" for i in self.issues),
                 "warnings": sum(i.severity == "warning" for i in self.issues),
                 "issues": [i.as_dict() for i in self.issues]}
-
-
-def _relative(path: Path, root: Path) -> str:
-    """Use design-directory-relative POSIX paths across CLI and workspace UIs."""
-    return Path(os.path.relpath(path.resolve(), root.resolve())).as_posix()
-
-
-def discover_runs(directory: Path, *, recursive: bool = True) -> list[DiscoveredRun]:
-    """Pair .raw/.mzML by case-insensitive stem; reject ambiguous duplicate stems."""
-    directory = Path(directory).expanduser().resolve()
-    if not directory.is_dir():
-        raise ValueError(f"Input directory does not exist: {directory}")
-    paths = directory.rglob("*") if recursive else directory.iterdir()
-    grouped: dict[str, dict[str, Path | str]] = {}
-    for path in paths:
-        if not path.is_file() or path.suffix.lower() not in {".raw", ".mzml"}:
-            continue
-        key = path.stem.casefold()
-        ext = path.suffix.lower()
-        group = grouped.setdefault(key, {"stem": path.stem})
-        if ext in group:
-            raise ValueError(
-                f"Ambiguous {ext} files for stem '{path.stem}': "
-                f"{group[ext]} and {path}; organize or rename inputs before init")
-        group[ext] = path
-    return [DiscoveredRun(stem=str(group["stem"]), raw=group.get(".raw"),
-                          mzml=group.get(".mzml"))
-            for _, group in sorted(grouped.items())]
-
-
-def ecoli_sample_for(stem: str) -> tuple[str, str, str] | None:
-    """Sample suffixes are used ONLY when the named preset was selected."""
-    match = re.search(r"(?:^|[_-])(AA|AB|AC|AD|GA|GB|GC|GD)$", stem, re.IGNORECASE)
-    if not match:
-        return None
-    sample_id = match.group(1).upper()
-    order = "A" if sample_id.startswith("A") else "G"
-    condition = "acetate" if order == "A" else "glucose"
-    replicate = str("ABCD".index(sample_id[1]) + (1 if order == "A" else 5))
-    return sample_id, condition, replicate
-
-
-def _acquisition_type(stem: str) -> str:
-    ms1 = re.search(r"(?:^|[_-])MS1(?:[_-]|$)", stem, re.IGNORECASE) is not None
-    ms2 = re.search(r"(?:^|[_-])MS2(?:[_-]|$)", stem, re.IGNORECASE) is not None
-    if ms1 and not ms2:
-        return "MS1_ONLY"
-    if ms2 and not ms1:
-        return "TARGETED_MS2"
-    return "UNKNOWN"
-
-
-def read_sample_map(path: Path) -> dict[str, tuple[str, str, str]]:
-    rows = _read_tsv(Path(path), MAP_COLUMNS)
-    result: dict[str, tuple[str, str, str]] = {}
-    for index, row in enumerate(rows, 2):
-        stem = row["file_stem"].casefold()
-        values = (row["sample_id"], row["condition"], row["biological_replicate"])
-        if not stem or any(not x for x in values):
-            raise ValueError(f"sample-map line {index}: all fields must be populated")
-        if stem in result:
-            raise ValueError(f"sample-map line {index}: duplicate file_stem {stem}")
-        result[stem] = values
-    return result
-
-
-def build_template(runs: list[DiscoveredRun], output_dir: Path, *,
-                   preset: str | None = None,
-                   sample_map: dict[str, tuple[str, str, str]] | None = None) -> Experiment:
-    """Assign biological identities only from an explicit preset or mapping.
-
-    Missing mzML is represented by an expected path with mzml_status=pending.
-    Such paths do NOT imply that conversion has already happened.
-    """
-    if (preset is None) == (sample_map is None):
-        raise ValueError("Specify exactly one of preset or sample_map")
-    if preset is not None and preset != "ecoli-aa-gd":
-        raise ValueError(f"Unknown preset: {preset}")
-    if not runs:
-        raise ValueError("No .raw or .mzML acquisitions found")
-    root = Path(output_dir).expanduser().resolve()
-    design, metadata = [], []
-    unresolved = []
-    used_ids: set[str] = set()
-    for run in sorted(runs, key=lambda x: x.stem.casefold()):
-        match = ecoli_sample_for(run.stem) if preset else sample_map.get(run.stem.casefold())
-        if match is None:
-            unresolved.append(run.stem)
-            continue
-        sample_id, condition, replicate = match
-        run_id = re.sub(r"[^a-zA-Z0-9_.-]+", "_", run.stem).strip("._-")
-        if not run_id or run_id.casefold() in used_ids:
-            raise ValueError(f"Non-unique run_id derived from filename: {run.stem}")
-        used_ids.add(run_id.casefold())
-        acq_type = _acquisition_type(run.stem)
-        mzml = run.mzml or (run.raw.with_suffix(".mzML") if run.raw else None)
-        if mzml is None:
-            raise ValueError(f"No source file for run {run.stem}")
-        values = dict.fromkeys(RUN_COLUMNS, "")
-        values.update(run_id=run_id, sample_id=sample_id,
-                      acquisition_type=acq_type,
-                      raw_path=_relative(run.raw, root) if run.raw else "",
-                      mzml_path=_relative(mzml, root),
-                      mzml_status="present" if run.mzml else "pending")
-        metadata.append(values)
-        if acq_type == "MS1_ONLY":
-            design.append(dict(zip(DESIGN_COLUMNS, (
-                str(len(design) + 1), "1", values["mzml_path"], "1",
-                sample_id, condition, replicate,
-            ))))
-    if unresolved:
-        raise ValueError(
-            "No biological assignment for: " + ", ".join(unresolved) +
-            ". Use a matching preset or provide a sample map; nothing was inferred.")
-    if sample_map is not None:
-        unexpected = sorted(set(sample_map) - {r.stem.casefold() for r in runs})
-        if unexpected:
-            raise ValueError("sample-map entries without acquired files: " + ", ".join(unexpected))
-    return Experiment(design, metadata)
 
 
 def _read_tsv(path: Path, required: tuple[str, ...], *, allow_extra: bool = True) -> list[dict[str, str]]:

@@ -1,6 +1,6 @@
 """Export native consensus abundances and independent direct detection patterns.
 
-The numbered adapter schema also supports historical complete-only matrices.
+The numbered adapter schema requires native observation metadata.
 No feature matching or imputation is performed here.
 """
 from __future__ import annotations
@@ -97,8 +97,7 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
                       "OriginalRowInFile", "NativeRowInFile", "SourceQuantityInFile")
     extra_expected = {f"{p}{i}" for p in extra_prefixes for i in range(len(runs))}
     extra_found = {f for f in fields if f.startswith(extra_prefixes)}
-    native_status = bool(extra_found)
-    if native_status and extra_found != extra_expected:
+    if extra_found != extra_expected:
         raise ValueError("Incomplete native observation metadata")
     status_counts = Counter()
     if len(set(r["condition"] for r in runs)) < 1:
@@ -131,41 +130,31 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
         observation_metadata = []
         for i, run in enumerate(runs):
             index = _index(row[f"FeatureGroupIndexInFile{i}"])
-            amount = _quantity(row[f"AbundanceInFile{i}"], required=index is not None and not native_status)
-            if native_status:
-                status = row[f"StatusInFile{i}"]
-                if status not in {"detected", "mbr", "mbr_id", "nan"} or (status == "detected") != (index is not None):
-                    raise ValueError("Invalid native observation status/member combination")
-                if amount is not None and amount <= 0:
-                    raise ValueError("Native abundance must be positive or missing")
-                if status in {"mbr", "mbr_id"} and amount is None or status == "nan" and amount is not None:
-                    raise ValueError("Native observation status/abundance mismatch")
-                original_row = row[f"OriginalRowInFile{i}"]
-                native_row = row[f"NativeRowInFile{i}"]
-                source_quantity = _quantity(row[f"SourceQuantityInFile{i}"], required=index is not None)
-                if index is not None:
-                    if not original_row.isdecimal() or not native_row.isdecimal():
-                        raise ValueError("Missing native source row provenance")
-                elif original_row or native_row or source_quantity is not None:
-                    raise ValueError("Non-direct observation carries source provenance")
-                score, qvalue = row[f"MatchScoreInFile{i}"], row[f"MatchQvalueInFile{i}"]
-                for value in (score, qvalue):
-                    if value and not math.isfinite(float(value)):
-                        raise ValueError("Non-finite native match metadata")
-                if qvalue and not 0 <= float(qvalue) <= 1:
-                    raise ValueError("Invalid native match q-value")
-                meta = {"quantification_status": status, "match_score": score, "match_qvalue": qvalue,
-                        "original_feature_row_index": original_row, "native_feature_row_index": native_row,
-                        "source_feature_quantity": "" if source_quantity is None else str(source_quantity)}
-            else:
-                if index is None:
-                    if amount not in (None, 0.0):
-                        raise ValueError(f"Unmatched index with nonzero abundance in row {number}, run {i}")
-                    amount = None
-                status = "detected" if index is not None else "nan"
-                meta = {"quantification_status": status, "match_score": "", "match_qvalue": "",
-                        "original_feature_row_index": "", "native_feature_row_index": "",
-                        "source_feature_quantity": ""}
+            amount = _quantity(row[f"AbundanceInFile{i}"], required=False)
+            status = row[f"StatusInFile{i}"]
+            if status not in {"detected", "mbr", "mbr_id", "nan"} or (status == "detected") != (index is not None):
+                raise ValueError("Invalid native observation status/member combination")
+            if amount is not None and amount <= 0:
+                raise ValueError("Native abundance must be positive or missing")
+            if status in {"mbr", "mbr_id"} and amount is None or status == "nan" and amount is not None:
+                raise ValueError("Native observation status/abundance mismatch")
+            original_row = row[f"OriginalRowInFile{i}"]
+            native_row = row[f"NativeRowInFile{i}"]
+            source_quantity = _quantity(row[f"SourceQuantityInFile{i}"], required=index is not None)
+            if index is not None:
+                if not original_row.isdecimal() or not native_row.isdecimal():
+                    raise ValueError("Missing native source row provenance")
+            elif original_row or native_row or source_quantity is not None:
+                raise ValueError("Non-direct observation carries source provenance")
+            score, qvalue = row[f"MatchScoreInFile{i}"], row[f"MatchQvalueInFile{i}"]
+            for value in (score, qvalue):
+                if value and not math.isfinite(float(value)):
+                    raise ValueError("Non-finite native match metadata")
+            if qvalue and not 0 <= float(qvalue) <= 1:
+                raise ValueError("Invalid native match q-value")
+            meta = {"quantification_status": status, "match_score": score, "match_qvalue": qvalue,
+                    "original_feature_row_index": original_row, "native_feature_row_index": native_row,
+                    "source_feature_quantity": "" if source_quantity is None else str(source_quantity)}
             meta["quantified"] = str(amount is not None).lower()
             status_counts["detected_unquantified" if status == "detected" and amount is None else status] += 1
             observation_metadata.append(meta)

@@ -191,7 +191,8 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
             known_ids = set(ids)
             membership = read_tsv(folder / "feature_membership.tsv",
                                   {"consensus_feature_id", "run_id", "sample_id",
-                                   "source_feature_index", "feature_quantity", "detected"})
+                                   "source_feature_index", "feature_quantity", "detected", "condition",
+                                   "quantification_status", "quantified", "source_feature_quantity"})
             by_id = defaultdict(list)
             for row in membership:
                 fid = row["consensus_feature_id"]
@@ -239,21 +240,20 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                     sample = member["sample_id"]
                     if sample not in sample_condition or sample_condition[sample] != member["condition"] or run_samples[member["run_id"]] != sample:
                         raise ValueError(f"Inconsistent sample/condition for {cv}/{fid}")
-                    status = member.get("quantification_status")
-                    if status is not None:
-                        amount = matrix[sample]
-                        if (status not in {"detected", "mbr", "mbr_id", "nan"}
-                                or present != (status == "detected")
-                                or member.get("quantified") != str(bool(amount)).lower()
-                                or bool(member["feature_quantity"]) != bool(amount)
-                                or (amount and number(amount, f"{cv}/{fid} abundance", positive=True) != number(member["feature_quantity"], f"{cv}/{fid} member abundance", positive=True))
-                                or (status in {"mbr", "mbr_id"} and not amount)
-                                or (status == "nan" and amount)):
-                            raise ValueError(f"Invalid native quantification metadata for {cv}/{fid}/{sample}")
-                        if status in {"mbr", "mbr_id"}:
-                            transferred_samples.add(sample)
-                    elif bool(matrix[sample]) != present:
-                        raise ValueError(f"Abundance/membership detection mismatch for {cv}/{fid}/{sample}")
+                    status = member["quantification_status"]
+                    amount = matrix[sample]
+                    if (status not in {"detected", "mbr", "mbr_id", "nan"}
+                            or present != (status == "detected")
+                            or member.get("quantified") != str(bool(amount)).lower()
+                            or bool(member["feature_quantity"]) != bool(amount)
+                            or (amount and number(amount, f"{cv}/{fid} abundance", positive=True) != number(member["feature_quantity"], f"{cv}/{fid} member abundance", positive=True))
+                            or (status in {"mbr", "mbr_id"} and not amount)
+                            or (status == "nan" and amount)):
+                        raise ValueError(f"Invalid native quantification metadata for {cv}/{fid}/{sample}")
+                    if status in {"mbr", "mbr_id"}:
+                        transferred_samples.add(sample)
+                    if not present and member["source_feature_quantity"]:
+                        raise ValueError(f"Non-direct observation carries source quantity for {cv}/{fid}/{sample}")
                     if present:
                         feature = run_features[member["run_id"]].get(idx)
                         if feature is None:
@@ -263,7 +263,7 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                             raise ValueError(f"Out-of-range Qscore at {cv}/{fid}")
                         rt = number(feature["OriginalApexRetentionTime"], f"{cv}/{fid} RT")
                         # Acquisition ranking uses original direct FLASHDeconv signal, never transferred abundance.
-                        quantity = number(member["source_feature_quantity"] if member.get("source_feature_quantity") else member["feature_quantity"], f"{cv}/{fid} quantity", positive=True)
+                        quantity = number(member["source_feature_quantity"], f"{cv}/{fid} quantity", positive=True)
                         if rt < 0:
                             raise ValueError(f"Negative RT at {cv}/{fid}")
                         observations.append((q, rt, quantity, member["run_id"], idx, sample))
@@ -360,7 +360,7 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                              "rt_margin_seconds": rt_margin_seconds, "charge": -1,
                              "default_priority": DEFAULT_PRIORITY,
                              "conditional_basis": "direct detection only; MBR evidence is reported separately, not proof of absence",
-                             "quality_quantity_basis": "original direct FLASHDeconv quantity for native results; legacy member quantity otherwise",
+                             "quality_quantity_basis": "original direct FLASHDeconv quantity",
                              "differential_abundance_mbr_policy": diff_summary.get("mbr_policy"),
                              "reason_priorities": priority_by_reason,
                              "upstream_q_threshold": diff_summary.get("q_threshold"),

@@ -13,3 +13,5 @@ Native MBR and statistical MBR policy are independent settings.
 
 The template stage runner is src/python-tools/targeted_stage.py.
 Keep bundled scientific modules synchronized with the validated thesis revision.
+
+The bundled subset uses the template stage runner exclusively; standalone workflow execution, plotting and filename-derived sample discovery are not included. Multi-run consensus requires native observation metadata, and inclusion ranking requires original direct feature quantities. Singleton selection remains supported. The thesis repository retains its independent CLI and research utilities.

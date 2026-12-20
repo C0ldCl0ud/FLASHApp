@@ -121,18 +121,10 @@ def apply_mbr_policy(folder, matrix_rows, samples, policy):
     if policy not in {"direct-only", "include-mbr"}:
         raise ValueError(f"Unknown MBR policy: {policy}")
     path = folder / "feature_membership.tsv"
-    native = (folder / "native_membership.tsv").exists() or (folder / "native_execution.json").exists()
     if not path.is_file():
-        if native:
-            raise ValueError("Native alignment missing observation metadata")
-        return [r.copy() for r in matrix_rows], {}, 0
-    fields, members = load_tsv(path, {"consensus_feature_id", "sample_id", "detected", "feature_quantity"})
-    if "quantification_status" not in fields:
-        if native:
-            raise ValueError("Native alignment missing quantification status")
-        return [r.copy() for r in matrix_rows], {}, 0
-    if "quantified" not in fields:
-        raise ValueError("Native alignment missing quantified flag")
+        raise ValueError("Native alignment missing observation metadata")
+    fields, members = load_tsv(path, {"consensus_feature_id", "sample_id", "detected", "feature_quantity",
+                                     "quantification_status", "quantified"})
     by_key = {}
     for member in members:
         key = (member["consensus_feature_id"], member["sample_id"])
