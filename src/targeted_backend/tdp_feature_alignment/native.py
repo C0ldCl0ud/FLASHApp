@@ -47,7 +47,13 @@ def prepare_spectral_aliases(spectra, run_ids, folder):
                 try:
                     os.link(source, alias)
                 except OSError:
-                    shutil.copy2(source, alias)
+                    # Do not publish a partially copied spectrum.
+                    temporary = alias.with_suffix(".mzML.tmp")
+                    try:
+                        shutil.copy2(source, temporary)
+                        temporary.replace(alias)
+                    finally:
+                        temporary.unlink(missing_ok=True)
             else:
                 alias.symlink_to(source)
         aliases.append(alias)
