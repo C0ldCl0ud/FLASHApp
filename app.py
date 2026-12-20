@@ -31,6 +31,12 @@ if __name__ == '__main__':
             st.Page(Path("content", "TopDown", "TopDownViewer.py"), title="Explore results", icon="👀"),
             st.Page(Path("content", "TopDown", "TopDownDownload.py"), title=export, icon=export_icon),
         ],
+        "Targeted acquisition": [
+            st.Page(Path("content", "TargetedAcquisition", "Configure.py"), title="Describe experiment", icon="⚙️"),
+            st.Page(Path("content", "TargetedAcquisition", "Run.py"), title="Run analysis", icon="🚀"),
+            st.Page(Path("content", "TargetedAcquisition", "Results.py"), title="Explore results", icon="👀"),
+            st.Page(Path("content", "TargetedAcquisition", "Download.py"), title=export, icon=export_icon),
+        ],
         # Tools that work without a run
         "🧰 Other tools" : [
             st.Page(Path("content", "Tools", "FragmentMatcher.py"), title="Match fragments", icon="🧩"),
