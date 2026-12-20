@@ -1,7 +1,8 @@
 import importlib.util
 import json
 from pathlib import Path
-from unittest.mock import patch, SimpleNamespace
+from unittest.mock import patch
+from types import SimpleNamespace
 import pytest
 from src.targeted_acquisition import runtime
 
