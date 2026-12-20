@@ -1,5 +1,4 @@
 """Shared experiment handoff between acquisition and scientific template stages."""
-import csv
 import json
 import os
 from pathlib import Path
@@ -39,19 +38,9 @@ def plan_from_workflow(workflow):
         method = json.loads(Path(p["instrument-ms1-method"]).read_text(encoding="utf-8-sig"))
         if method.get("precursor_selection", {}).get("targeting", "none") != "none":
             raise ValueError("Initial MS1 method must be untargeted")
-        from src.flashida_method import name_problem
-        names = []
-        for line in csv.reader(p.get("instrument-samples", "").splitlines()):
-            if not line or not any(line):
-                continue
-            name, sample, condition, replicate = [x.strip() for x in line]
-            problem = name_problem(name, names)
-            if problem or Path(name).name != name or "." in name:
-                raise ValueError(f"Invalid fresh RAW name: {name}")
-            names.append(name)
-            runs.append(dict(file_path=str(raw / (name+".raw")), sample_id=sample,
-                             condition=condition, biological_replicate=replicate))
-            queue.append(dict(name=name, method=method))
+        from .sample_design import instrument_runs
+        runs, names = instrument_runs(p.get("instrument-samples", []), raw)
+        queue = [dict(name=name, method=method) for name in names]
     else:
         raise ValueError("Choose instrument or simulation")
     for line in p.get("tdp-contrasts", "").splitlines():

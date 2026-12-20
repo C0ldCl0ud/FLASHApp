@@ -40,10 +40,34 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
                     reactive=True, upload=dict(file_types=["raw", "mzML"], suggest_folders=True))
                 self.ui.experimental_design("mzML-files", suggest=True)
             else:
-                self.ui.input_widget("instrument-samples", "", "Samples (RAW name, sample ID, condition, replicate; one per line)",
-                    widget_type="textarea", help="Use fresh RAW names without extension. Example: AA_MS1,AA,acetate,1")
+                self.planned_sample_table()
             self.ui.input_widget("tdp-contrasts", "", "Contrasts (condition A,condition B; one per line)",
                 widget_type="textarea")
+
+    def planned_sample_table(self):
+        """Future RAW names do not exist yet; keep editable rows in run parameters."""
+        import pandas as pd
+        from src.workflow.StreamlitUI import editor_table
+        from src.targeted_acquisition.sample_design import COLUMNS, normalize_rows
+        prefix = self.parameter_manager.param_prefix
+        param_key = prefix + "instrument-samples"
+        stored = st.session_state.get(param_key, self.params.get("instrument-samples", []))
+        rows = normalize_rows(stored)
+        table = pd.DataFrame(rows, columns=COLUMNS).astype(
+            {"file": "string", "condition": "string", "replicate": "Int64", "sample_id": "string"})
+        editor_key = "_targeted-planned-" + prefix
+        base = editor_table(st.session_state, editor_key, table)
+        st.markdown("**Experimental design**")
+        st.caption("Add one row per planned MS1 injection. RAW names must be fresh. Replicates are biological replicates within each condition.")
+        edited = st.data_editor(base, key=editor_key, num_rows="dynamic", hide_index=True,
+            column_config={
+                "file": st.column_config.TextColumn("RAW name"),
+                "condition": st.column_config.TextColumn("Condition"),
+                "replicate": st.column_config.NumberColumn("Replicate", min_value=1, step=1),
+                "sample_id": st.column_config.TextColumn("Sample ID (optional)"),
+            })
+        st.session_state[param_key] = normalize_rows(edited.astype(object).where(edited.notna(), None).to_dict("records"))
+        self.parameter_manager.save_parameters()
 
     def configure(self):
         def text(key, name, default=""):
