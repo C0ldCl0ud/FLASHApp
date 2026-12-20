@@ -55,6 +55,12 @@ def execute_experiment(workflow):
     for key, value in settings.items():
         if key.endswith("-executable") and not shutil.which(value):
             raise ValueError(f"Native executable unavailable: {key}: {value}")
+    from .runtime import check_runtime, bundled_simulator
+    if mode == "simulation" and not p.get("simulator-executable"):
+        p["simulator-executable"] = bundled_simulator()
+    findings = check_runtime(settings, simulation=mode=="simulation", simulator=p.get("simulator-executable",""))
+    if any(not item["ok"] for item in findings):
+        raise ValueError("Runtime preflight failed: " + "; ".join(item["component"]+": "+item["detail"] for item in findings if not item["ok"]))
     cache = Path(workflow.workflow_dir).resolve()/"tdp-cache"
     p.update(settings)
     p["_targeted_cache"] = str(cache)

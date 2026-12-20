@@ -103,7 +103,8 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             self.ui.input_widget(key, default, label, widget_type="selectbox", options=options)
         with st.expander("2 · Initial MS1 acquisition", expanded=True):
             if self.current_mode() == "simulation":
-                text("simulator-executable", "Flash.Simulator.exe path")
+                from src.targeted_acquisition.runtime import bundled_simulator
+                text("simulator-executable", "Flash.Simulator.exe path", bundled_simulator())
                 text("simulation-method", "Untargeted FLASHIda method JSON")
                 text("simulation-output-root", "Shared Windows replay output folder")
                 import os
@@ -154,6 +155,14 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             self.ui.input_widget("ms2-strict", True, "Strict inclusion", widget_type="checkbox")
             text("ms2-method", "Targeted MS2 method template JSON")
             st.caption("Prepare a reviewable queue after analysis. Real MS2 requires a fresh Xcalibur sequence and operator approval.")
+        with st.expander("Runtime diagnostics"):
+            if st.button("Check native runtime"):
+                from src.targeted_acquisition.runtime import check_runtime
+                prefix = self.parameter_manager.param_prefix
+                settings = {**self.params, **{k[len(prefix):]:v for k,v in st.session_state.items() if k.startswith(prefix)}}
+                findings = check_runtime(settings, simulation=self.current_mode()=="simulation", simulator=settings.get("simulator-executable",""))
+                st.dataframe(findings, hide_index=True)
+                st.caption("Startup checks do not prove native ABI or physical instrument compatibility.")
 
     def input_problems(self):
         if self._is_online_mode():

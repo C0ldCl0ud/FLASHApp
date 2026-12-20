@@ -24,6 +24,10 @@ on:
         description: 'OpenMS for this run: a release ("3.5.0") or "[owner/repo@]ref" to build. Empty uses the default below.'
         type: string
         default: ""
+      targeted_runtime_run:
+        description: "Optional successful C0ldCl0ud/OpenMS Windows runtime run ID (Windows-only validation installer)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -111,7 +115,7 @@ jobs:
   # per commit: later runs of the same commit restore the cached packages.
   openms:
     needs: scope
-    if: needs.scope.outputs.run == 'true'
+    if: needs.scope.outputs.run == 'true' && inputs.targeted_runtime_run == ''
     uses: ./.github/workflows/openms.yml
     with:
       # Same branch as the Docker image (Dockerfile OPENMS_BRANCH); it has
@@ -123,20 +127,12 @@ jobs:
   # this platform's installer, which the same test steps install and drive.
   build:
     name: ${{ matrix.platform }}
-    needs: [openms]
+    needs: [scope, openms]
+    if: ${{ always() && needs.scope.outputs.run == 'true' && (needs.openms.result == 'success' || (inputs.targeted_runtime_run != '' && needs.openms.result == 'skipped')) }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: Windows-x86_64
-            runs-on: windows-2022
-          # Apple Silicon only; Intel Macs are not supported.
-          - platform: macOS-arm64
-            runs-on: macos-15
-          # Built on the Ubuntu the OpenMS .deb was built for (22.04 up to
-          # OpenMS 3.5, 24.04 from 3.6), whose glibc the bundle then needs.
-          - platform: Linux-x86_64
-            runs-on: linux
+        include: ${{ fromJSON(inputs.targeted_runtime_run != '' && '[{"platform":"Windows-x86_64","runs-on":"windows-2025"}]' || '[{"platform":"Windows-x86_64","runs-on":"windows-2022"},{"platform":"macOS-arm64","runs-on":"macos-15"},{"platform":"Linux-x86_64","runs-on":"linux"}]') }}
     runs-on: ${{ matrix.runs-on == 'linux' && needs.openms.outputs.linux-runner || matrix.runs-on }}
     # Signing takes minutes now that bytecode and data files are skipped
     # (mac.signIgnore), but took hours before; the limit leaves room for
@@ -174,6 +170,7 @@ jobs:
         path: openms-package
 
     - name: Stage OpenMS TOPP tools
+      if: inputs.targeted_runtime_run == ''
       # A release: its Windows installer, arm64 .pkg (already self-contained)
       # or .deb (its system libraries are bundled). A build: the package above.
       env:
@@ -186,6 +183,17 @@ jobs:
         fi
         electron/scripts/stage-openms.sh "$OPENMS_VERSION" electron/payload $TOPP_TOOLS
 
+    - name: Stage pinned targeted Windows runtime
+      if: inputs.targeted_runtime_run != ''
+      env:
+        RUNTIME_RUN: ${{ inputs.targeted_runtime_run }}
+      run: |
+        [[ "$RUNTIME_RUN" =~ ^[0-9]+$ ]]
+        gh run view "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS --json conclusion,headBranch --jq 'select(.conclusion=="success" and .headBranch=="build/phase-containers-windows") | .conclusion' | grep -qx success
+        gh run download "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS -n openms-phase-containers-windows-x64 -D targeted-native
+        gh run download 50651403371 -R C0ldCl0ud/FlashIDA -n flashida-simulator-managed-exe -D targeted-simulator
+        python electron/scripts/stage-targeted-runtime.py targeted-native targeted-simulator/Flash.Simulator.exe electron/payload --simulator-source e4910bfa3631d32c37dd2f6dcb41011af8f6660c
+        echo "TOPP_TOOLS=$TOPP_TOOLS FLASHQuantConsensus FileFilter PeakPickerHiRes IonMobilityBinning" >> "$GITHUB_ENV"
     - name: Stage the .NET runtime for Thermo .raw files
       # FileConverter's built-in .raw reader, which convert_to_mzml names on
       # every platform, needs .NET 8 or newer (DOTNET_ROOT, set by
@@ -270,6 +278,11 @@ jobs:
       # pyOpenMS, every TOPP tool and the Streamlit server, with the shell's environment.
       run: node electron/scripts/smoke-payload.js "$APP_PAYLOAD" $TOPP_TOOLS
 
+    - name: Verify installed targeted runtime hashes and capabilities
+      if: inputs.targeted_runtime_run != ''
+      run: |
+        cd "$APP_PAYLOAD"
+        python-3.11/python.exe -c 'from src.targeted_acquisition.runtime import verify_bundled_runtime; verify_bundled_runtime(".")'
     - name: Smoke test the app
       # Launches the app, which exits 0 once the page has created a workspace.
       run: |

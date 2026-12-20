@@ -35,6 +35,7 @@ def run_experiment(wf, completed=True):
         return completed
     with patch.object(simulation, "_execute_batch", side_effect=replay), \
          patch("shutil.which", side_effect=lambda name: name), \
+         patch("src.targeted_acquisition.runtime.check_runtime",return_value=[]), \
          patch.object(orchestrator, "compare_experiment", return_value=None):
         return orchestrator.execute_experiment(wf)
 
