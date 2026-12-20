@@ -1,3 +1,15 @@
 # Targeted acquisition backend
 
-Imported from thesis commit 275043832a39bed18df6246763fa122302d98cfa. Requires numpy, scipy, matplotlib, pyopenms and compatible OpenMS tools on PATH, including FLASHQuantConsensus with -out_membership. No separate checkout required. MBR disabled.
+Bundled scientific backend synchronized from C0ldCl0ud/TDP_master_thesis
+commit dfa2140f686a09c0d7d7052d5db821c4651b631a (native consensus migration, 113 local regression tests,
+eight E. coli samples across four FAIMS CVs). No separate checkout required.
+
+Requires numpy, scipy, matplotlib, pyopenms and compatible OpenMS tools
+on PATH (or configured executable paths), including FLASHQuantConsensus
+with -out_membership from t0mdavid-m/OpenMS PR #16 or a later compatible build.
+Run in a Linux/WSL environment; spectral aliases require symlink support.
+Default MBR FDR 0.01; downstream statistics default to direct-only.
+Native MBR and statistical MBR policy are independent settings.
+
+The template stage runner is src/python-tools/targeted_stage.py.
+Keep bundled scientific modules synchronized with the validated thesis revision.

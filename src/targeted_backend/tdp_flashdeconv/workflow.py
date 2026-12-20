@@ -247,13 +247,14 @@ def deconvolve(input_path: Path, out_dir: Path, cache_dir: Path, log,
         raise ValueError("rt_min must be smaller than rt_max")
     rt_enabled = rt_min is not None or rt_max is not None
     sd_args = mass_charge_options(min_mass, min_charge)
+    # Reject unsupported inputs independently of native executable availability.
+    source = input_path.expanduser().resolve(strict=True)
+    if source.suffix.lower() not in {".raw", ".mzml"}:
+        raise ValueError("--input must be a .raw or .mzML file")
     # Inspect optional native parameters before expensive RAW conversion,
     # centroiding, or per-CV processing.
     tool = executable(flashdeconv)
     check_flashdeconv_options(tool, sd_args)
-    source = input_path.expanduser().resolve(strict=True)
-    if source.suffix.lower() not in {".raw", ".mzml"}:
-        raise ValueError("--input must be a .raw or .mzML file")
     root = out_dir.expanduser().resolve()
     cache = cache_dir.expanduser().resolve()
     output = root / source.stem

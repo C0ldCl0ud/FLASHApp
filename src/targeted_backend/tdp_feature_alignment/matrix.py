@@ -1,10 +1,7 @@
-"""Lossless export of FLASHQuant's native consensus columns to sample abundances.
+"""Export native consensus abundances and independent direct detection patterns.
 
-This is a FORMAT ADAPTER, not feature matching. In the published upstream
-ConsensusFeatureGroupDetector, output consensus groups require every input run.
-Therefore sparse occurrence classes must never be interpreted as zero from its
-complete-case output. A sparse-aware native future version can be supported by
-this parser without modifying the cross-run matching algorithm.
+The numbered adapter schema also supports historical complete-only matrices.
+No feature matching or imputation is performed here.
 """
 from __future__ import annotations
 
@@ -73,11 +70,9 @@ def _pattern(found: dict[str, int], total: dict[str, int]) -> str:
 def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
                             *, native_complete_only: bool = True,
                             expected_samples: dict[str, str] | None = None) -> dict:
-    """Export native FLASHQuant TSV; never infer absent proteoforms from strict consensus.
+    """Export adapter TSV with detection independent of quantitative availability.
 
-    When native_complete_only=True (published detector), all requested incomplete
-    detection statistics are declared not_evaluable. Parsing sparse records is
-    supported for future native FLASHQuant output that explicitly retains them.
+    Complete-only selection excludes partial patterns; report those counts as null.
     """
     runs = _run_order(Path(run_order))
     names = [r["sample_id"] for r in runs]
@@ -98,6 +93,14 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
     numbered = {k for k in fields if k.startswith(("AbundanceInFile", "FeatureGroupIndexInFile"))}
     if numbered != expected:
         raise ValueError(f"FLASHQuant input-order mismatch: unexpected native sample columns {sorted(numbered-expected)}")
+    extra_prefixes = ("StatusInFile", "MatchScoreInFile", "MatchQvalueInFile",
+                      "OriginalRowInFile", "NativeRowInFile", "SourceQuantityInFile")
+    extra_expected = {f"{p}{i}" for p in extra_prefixes for i in range(len(runs))}
+    extra_found = {f for f in fields if f.startswith(extra_prefixes)}
+    native_status = bool(extra_found)
+    if native_status and extra_found != extra_expected:
+        raise ValueError("Incomplete native observation metadata")
+    status_counts = Counter()
     if len(set(r["condition"] for r in runs)) < 1:
         raise ValueError("No biological condition information")
     conditions = list(dict.fromkeys(r["condition"] for r in runs))
@@ -125,26 +128,58 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
             raise ValueError(f"Invalid native consensus mass/RT at line {number}")
         quantities: list[float | None] = []
         indices: list[str | None] = []
+        observation_metadata = []
         for i, run in enumerate(runs):
             index = _index(row[f"FeatureGroupIndexInFile{i}"])
-            amount = _quantity(row[f"AbundanceInFile{i}"], required=index is not None)
-            if index is None:
-                # Optional zero-as-placeholder is *only* valid with absent index.
-                if amount not in (None, 0.0):
-                    raise ValueError(f"Unmatched index with nonzero abundance in row {number}, run {i}")
-                amount = None
+            amount = _quantity(row[f"AbundanceInFile{i}"], required=index is not None and not native_status)
+            if native_status:
+                status = row[f"StatusInFile{i}"]
+                if status not in {"detected", "mbr", "mbr_id", "nan"} or (status == "detected") != (index is not None):
+                    raise ValueError("Invalid native observation status/member combination")
+                if amount is not None and amount <= 0:
+                    raise ValueError("Native abundance must be positive or missing")
+                if status in {"mbr", "mbr_id"} and amount is None or status == "nan" and amount is not None:
+                    raise ValueError("Native observation status/abundance mismatch")
+                original_row = row[f"OriginalRowInFile{i}"]
+                native_row = row[f"NativeRowInFile{i}"]
+                source_quantity = _quantity(row[f"SourceQuantityInFile{i}"], required=index is not None)
+                if index is not None:
+                    if not original_row.isdecimal() or not native_row.isdecimal():
+                        raise ValueError("Missing native source row provenance")
+                elif original_row or native_row or source_quantity is not None:
+                    raise ValueError("Non-direct observation carries source provenance")
+                score, qvalue = row[f"MatchScoreInFile{i}"], row[f"MatchQvalueInFile{i}"]
+                for value in (score, qvalue):
+                    if value and not math.isfinite(float(value)):
+                        raise ValueError("Non-finite native match metadata")
+                if qvalue and not 0 <= float(qvalue) <= 1:
+                    raise ValueError("Invalid native match q-value")
+                meta = {"quantification_status": status, "match_score": score, "match_qvalue": qvalue,
+                        "original_feature_row_index": original_row, "native_feature_row_index": native_row,
+                        "source_feature_quantity": "" if source_quantity is None else str(source_quantity)}
             else:
+                if index is None:
+                    if amount not in (None, 0.0):
+                        raise ValueError(f"Unmatched index with nonzero abundance in row {number}, run {i}")
+                    amount = None
+                status = "detected" if index is not None else "nan"
+                meta = {"quantification_status": status, "match_score": "", "match_qvalue": "",
+                        "original_feature_row_index": "", "native_feature_row_index": "",
+                        "source_feature_quantity": ""}
+            meta["quantified"] = str(amount is not None).lower()
+            status_counts["detected_unquantified" if status == "detected" and amount is None else status] += 1
+            observation_metadata.append(meta)
+            if index is not None:
                 if index in linked_features[i]:
                     raise ValueError(f"Input feature {index} assigned twice in run {run['run_id']}")
                 linked_features[i].add(index)
             indices.append(index)
             quantities.append(amount)
-        if all(v is None for v in quantities):
-            raise ValueError(f"Consensus {feature_id} contains no observed features")
-        if native_complete_only and any(v is None for v in quantities):
-            raise ValueError("Published native FLASHQuant output is complete-case only, but a sparse consensus row was found. "
-                             "Confirm whether the detector was modified before exporting incomplete patterns.")
-        present = Counter(r["condition"] for r, q in zip(runs, quantities) if q is not None)
+        if all(v is None for v in indices):
+            raise ValueError(f"Consensus {feature_id} contains no directly observed features")
+        if native_complete_only and any(v is None for v in indices):
+            raise ValueError("Complete-only consensus contains sparse direct detections")
+        present = Counter(r["condition"] for r, idx in zip(runs, indices) if idx is not None)
         category = _pattern(present, totals)
         counts[category] += 1
         if category == "condition_specific_complete":
@@ -158,15 +193,15 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
                   "avg_monoisotopic_mass_da":str(mass),
                   "avg_aligned_rt_min":str(rt_seconds / 60.0)}
         matrix_rows.append({**common, **{name: "" if q is None else str(q) for name, q in zip(names, quantities)}})
-        for run, index, amount in zip(runs, indices, quantities):
+        for run, index, amount, meta in zip(runs, indices, quantities, observation_metadata):
             membership_rows.append({"consensus_feature_id":feature_id, "run_id":run["run_id"],
                                     "sample_id":run["sample_id"], "condition":run["condition"],
                                     "biological_replicate":run["biological_replicate"],
                                     "source_feature_index":"" if index is None else index,
                                     "feature_quantity":"" if amount is None else str(amount),
-                                    "detected":str(index is not None).lower()})
+                                    "detected":str(index is not None).lower(), **meta})
         detection_rows.append({**common,"detection_pattern":category,
-                               "detected_total":str(sum(v is not None for v in quantities)),
+                               "detected_total":str(sum(v is not None for v in indices)),
                                "replicates_total":str(len(runs)),
                                "condition_specific_for":(next((c for c in conditions if category == "condition_specific_complete" and present[c] == totals[c]), "")),
                                "partial_missing_in":(",".join(c for c in conditions if 0 < present[c] < totals[c])),
@@ -174,7 +209,8 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
                                **{f"total_{condition}":str(totals[condition]) for condition in conditions}})
     output_dir = Path(output_dir)
     matrix_fields = ["consensus_feature_id", "avg_monoisotopic_mass_da", "avg_aligned_rt_min", *names]
-    member_fields = ["consensus_feature_id", "run_id", "sample_id", "condition", "biological_replicate", "source_feature_index", "feature_quantity", "detected"]
+    member_fields = ["consensus_feature_id", "run_id", "sample_id", "condition", "biological_replicate", "source_feature_index", "feature_quantity", "detected", "quantification_status", "quantified",
+                     "match_score", "match_qvalue", "original_feature_row_index", "native_feature_row_index", "source_feature_quantity"]
     pattern_fields = ["consensus_feature_id", "avg_monoisotopic_mass_da", "avg_aligned_rt_min",
                       "detection_pattern", "detected_total", "replicates_total",
                       "condition_specific_for", "partial_missing_in",
@@ -196,7 +232,9 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
         "study_cv_coverage_complete":study_cv_coverage_complete,
         "participating_sample_pattern_counts":dict(counts),
         "matrix_values":"native consensus abundance; no additional normalization or imputation",
-        "absence_semantics":"blank means no native matched feature; never a zero-intensity measurement",
+        "absence_semantics":"blank abundance means no accepted quantification; direct detection is independent",
+        "observation_status_counts":dict(status_counts),
+        "detection_basis":"direct native members only; MBR does not count as direct detection",
         "native_consensus_policy":"complete_only" if native_complete_only else "retains_partial",
         "detection_statistics_evaluable":evaluable,
         "pattern_counts":{name: (counts[name] if (evaluable or
@@ -205,7 +243,7 @@ def export_consensus_matrix(consensus: Path, run_order: Path, output_dir: Path,
         "condition_specific_complete_by_condition":dict(exclusive_complete) if evaluable else None,
         "missing_within_one_condition_by_condition":dict(partial_one) if evaluable else None,
         "warnings":([
-            "Published FLASHQuant outputs complete-case groups only. Missingness classes are not evaluable (null is not zero)."
+            "Complete-coverage consensus excludes partially detected groups. Missingness classes are not evaluable (null is not zero)."
         ] if native_complete_only else []) + ([
             "Not every biological sample has this CV acquisition. Missing CV measurements are not undetected features; study-wide pattern counts are not evaluable."
         ] if unmeasured_cv_samples else []),

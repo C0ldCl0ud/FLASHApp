@@ -18,7 +18,7 @@ DETAIL_HEADERS = ("cv_group", "consensus_feature_id", *HEADERS,
                   "median_qscore2d", "mean_feature_quantity",
                   "original_apex_rt_min", "detected_replicates",
                   "contributing_features", "significant_contrasts",
-                  "conditional_contrasts", "statistics")
+                  "conditional_contrasts", "statistics", "mbr_samples")
 REASONS = ("quality", "diff_abundance", "conditional")
 DEFAULT_PRIORITY = 2
 
@@ -165,6 +165,7 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
         if len(set(samples)) != len(samples):
             raise ValueError(f"Duplicate sample_id in {folder}")
         sample_condition = {r["sample_id"]: r["condition"] for r in run_rows}
+        run_samples = {r["run_id"]: r["sample_id"] for r in run_rows}
         singleton = flexible and len(run_rows) == 1
         if singleton:
             from tdp_feature_alignment.io import load_features
@@ -222,6 +223,7 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
             for matrix in matrix_rows:
                 fid = matrix["consensus_feature_id"]
                 observations = []
+                transferred_samples = set()
                 members = by_id[fid]
                 if len(members) != len(run_rows) or len({r["run_id"] for r in members}) != len(members):
                     raise ValueError(f"Invalid membership coverage for {cv}/{fid}")
@@ -235,8 +237,23 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                     if present != bool(idx):
                         raise ValueError(f"Inconsistent detection/index for {cv}/{fid}")
                     sample = member["sample_id"]
-                    if sample not in sample_condition or sample_condition[sample] != member["condition"]:
+                    if sample not in sample_condition or sample_condition[sample] != member["condition"] or run_samples[member["run_id"]] != sample:
                         raise ValueError(f"Inconsistent sample/condition for {cv}/{fid}")
+                    status = member.get("quantification_status")
+                    if status is not None:
+                        amount = matrix[sample]
+                        if (status not in {"detected", "mbr", "mbr_id", "nan"}
+                                or present != (status == "detected")
+                                or member.get("quantified") != str(bool(amount)).lower()
+                                or bool(member["feature_quantity"]) != bool(amount)
+                                or (amount and number(amount, f"{cv}/{fid} abundance", positive=True) != number(member["feature_quantity"], f"{cv}/{fid} member abundance", positive=True))
+                                or (status in {"mbr", "mbr_id"} and not amount)
+                                or (status == "nan" and amount)):
+                            raise ValueError(f"Invalid native quantification metadata for {cv}/{fid}/{sample}")
+                        if status in {"mbr", "mbr_id"}:
+                            transferred_samples.add(sample)
+                    elif bool(matrix[sample]) != present:
+                        raise ValueError(f"Abundance/membership detection mismatch for {cv}/{fid}/{sample}")
                     if present:
                         feature = run_features[member["run_id"]].get(idx)
                         if feature is None:
@@ -245,12 +262,11 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                         if not 0 <= q <= 1:
                             raise ValueError(f"Out-of-range Qscore at {cv}/{fid}")
                         rt = number(feature["OriginalApexRetentionTime"], f"{cv}/{fid} RT")
-                        quantity = number(member["feature_quantity"], f"{cv}/{fid} quantity", positive=True)
+                        # Acquisition ranking uses original direct FLASHDeconv signal, never transferred abundance.
+                        quantity = number(member["source_feature_quantity"] if member.get("source_feature_quantity") else member["feature_quantity"], f"{cv}/{fid} quantity", positive=True)
                         if rt < 0:
                             raise ValueError(f"Negative RT at {cv}/{fid}")
                         observations.append((q, rt, quantity, member["run_id"], idx, sample))
-                    if bool(matrix[sample]) != present:
-                        raise ValueError(f"Abundance/membership detection mismatch for {cv}/{fid}/{sample}")
                 if not observations:
                     raise ValueError(f"Consensus feature without observations: {cv}/{fid}")
                 quality = median(o[0] for o in observations)
@@ -274,14 +290,14 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                     samples_b = [s for s in samples if sample_condition[s] == b]
                     if not samples_a or not samples_b:
                         raise ValueError(f"Contrast {contrast_name} conditions absent for {cv}")
-                    n_a = sum(bool(matrix[s]) for s in samples_a)
-                    n_b = sum(bool(matrix[s]) for s in samples_b)
+                    n_a = sum(bool(counts[s]) for s in samples_a)
+                    n_b = sum(bool(counts[s]) for s in samples_b)
                     if (n_a == len(samples_a) and n_b == 0) or (n_b == len(samples_b) and n_a == 0):
                         conditional.append(contrast_name)
                 candidates.append({"id": fid, "mass": mass, "rt": median(o[1] for o in observations),
                                    "qscore": quality, "quantity": mean(o[2] for o in observations),
                                    "observations": observations, "significant": stats_hits.get(fid, []),
-                                   "conditional": conditional})
+                                   "conditional": conditional, "transferred_samples": sorted(transferred_samples)})
         count_top = math.ceil(len(candidates) * top_fraction)
         ranked = sorted(candidates, key=lambda x: (-x["quantity"], x["id"]))
         quality_ids = {c["id"] for c in ranked[:count_top]}
@@ -309,7 +325,8 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                             "contributing_features": ";".join(f"{o[3]}:{o[4]}" for o in c["observations"]),
                             "significant_contrasts": ";".join(h["contrast"] for h in c["significant"]),
                             "conditional_contrasts": ";".join(c["conditional"]),
-                            "statistics": json.dumps(c["significant"], separators=(",", ":"))})
+                            "statistics": json.dumps(c["significant"], separators=(",", ":")),
+                            "mbr_samples": ";".join(c.get("transferred_samples", []))})
             for tag in tags:
                 counters[f"reason_{tag}"] += 1
             if len(tags) > 1:
@@ -342,6 +359,9 @@ def generate(experiment: Path, alignment: Path, differential_abundance: Path | N
                "selection": {"median_qscore_min": min_qscore, "top_fraction": top_fraction,
                              "rt_margin_seconds": rt_margin_seconds, "charge": -1,
                              "default_priority": DEFAULT_PRIORITY,
+                             "conditional_basis": "direct detection only; MBR evidence is reported separately, not proof of absence",
+                             "quality_quantity_basis": "original direct FLASHDeconv quantity for native results; legacy member quantity otherwise",
+                             "differential_abundance_mbr_policy": diff_summary.get("mbr_policy"),
                              "reason_priorities": priority_by_reason,
                              "upstream_q_threshold": diff_summary.get("q_threshold"),
                              "upstream_abs_log2fc_threshold": diff_summary.get("abs_log2_fold_change_threshold")},

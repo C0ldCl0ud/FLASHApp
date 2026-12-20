@@ -20,6 +20,8 @@ DEFAULT_SETTINGS = {
     "faims-mode": "auto", "min-mass-da": 0.0, "min-charge": 0,
     "rt-filter-enabled": False, "rt-min-minutes": 5.0, "rt-max-minutes": 30.0,
     "rt-alignment": "native", "coverage-mode": "partial",
+    "min-run-fraction": 0.25, "mbr-fdr": 0.01, "consensus-threads": 1,
+    "mbr-policy": "direct-only",
     "q-threshold": 0.05, "abs-log2fc-threshold": 0.58,
     "min-qscore": 0.8, "top-fraction": 0.5, "rt-margin-seconds": 30.0,
     "priority-quality": 2, "priority-diff-abundance": 2, "priority-conditional": 2,
@@ -34,9 +36,12 @@ def effective_settings(params):
     s = dict(DEFAULT_SETTINGS, **{k: v for k, v in params.items() if k in DEFAULT_SETTINGS})
     for key, choices in {"faims-mode": {"auto", "require"},
                          "rt-alignment": {"native"},
-                         "coverage-mode": {"partial"}}.items():
+                         "coverage-mode": {"partial"},
+                         "mbr-policy": {"direct-only", "include-mbr"}}.items():
         if s[key] not in choices:
             raise ValueError(f"Invalid {key}: {s[key]}")
+    from tdp_feature_alignment.native import validate_native_options
+    validate_native_options(s["min-run-fraction"], s["mbr-fdr"], s["consensus-threads"])
     if type(s["rt-filter-enabled"]) is not bool:
         raise ValueError("RT filtering must be a boolean")
     for key in ("min-charge", "priority-quality", "priority-diff-abundance", "priority-conditional"):
@@ -238,13 +243,14 @@ def run_job(job, out, log, *, check_cancel=lambda: None):
         alignment = out / "alignment"
         report["alignment_summary"] = stage("CV-specific feature processing", lambda: align_experiment(
             experiment, deconv, alignment, log, rt_alignment=s["rt-alignment"],
-            coverage_mode="partial", consensus_detector=tools["consensus-executable"]))
+            coverage_mode=s["coverage-mode"], consensus_detector=tools["consensus-executable"],
+            min_run_fraction=s["min-run-fraction"], mbr_fdr=s["mbr-fdr"], threads=s["consensus-threads"]))
         abundance = out / "differential_abundance" if contrasts else None
         if contrasts:
             report["contrast_summary"] = stage("Differential abundance", lambda: analyze_alignment(
                 experiment, alignment, abundance, log, contrasts_path=experiment / "contrast.tsv",
                 q_threshold=s["q-threshold"], abs_log2fc_threshold=s["abs-log2fc-threshold"],
-                skip_ineligible_cv=True))
+                skip_ineligible_cv=True, mbr_policy=s["mbr-policy"]))
         else:
             report["stages"].append({"stage": "Differential abundance", "state": "skipped",
                                      "reason": "No contrasts defined"})

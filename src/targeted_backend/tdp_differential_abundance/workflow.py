@@ -116,6 +116,58 @@ def _normalize_matrix(
     return normalized, factors_rows
 
 
+def apply_mbr_policy(folder, matrix_rows, samples, policy):
+    """Mask MBR before normalization, retaining the original alignment output."""
+    if policy not in {"direct-only", "include-mbr"}:
+        raise ValueError(f"Unknown MBR policy: {policy}")
+    path = folder / "feature_membership.tsv"
+    native = (folder / "native_membership.tsv").exists() or (folder / "native_execution.json").exists()
+    if not path.is_file():
+        if native:
+            raise ValueError("Native alignment missing observation metadata")
+        return [r.copy() for r in matrix_rows], {}, 0
+    fields, members = load_tsv(path, {"consensus_feature_id", "sample_id", "detected", "feature_quantity"})
+    if "quantification_status" not in fields:
+        if native:
+            raise ValueError("Native alignment missing quantification status")
+        return [r.copy() for r in matrix_rows], {}, 0
+    if "quantified" not in fields:
+        raise ValueError("Native alignment missing quantified flag")
+    by_key = {}
+    for member in members:
+        key = (member["consensus_feature_id"], member["sample_id"])
+        if key in by_key:
+            raise ValueError("Duplicate observation metadata")
+        by_key[key] = member
+    result, statuses, masked = [], {}, 0
+    for row in matrix_rows:
+        fid = row["consensus_feature_id"]
+        item = row.copy()
+        for sample in samples:
+            key = (fid, sample)
+            member = by_key.pop(key, None)
+            if member is None:
+                raise ValueError(f"Missing observation metadata: {key}")
+            status = member["quantification_status"]
+            amount = _parse_abundance(row[sample], sample=sample, matrix=folder / "abundance_matrix.tsv", line=0)
+            member_amount = _parse_abundance(member["feature_quantity"], sample=sample, matrix=path, line=0)
+            if (status not in {"detected", "mbr", "mbr_id", "nan"}
+                    or member["detected"] != str(status == "detected").lower()
+                    or member["quantified"] != str(amount is not None).lower()
+                    or amount != member_amount
+                    or (status in {"mbr", "mbr_id"} and amount is None)
+                    or (status == "nan" and amount is not None)):
+                raise ValueError(f"Inconsistent observation metadata: {key}")
+            statuses[key] = status
+            if policy == "direct-only" and status in {"mbr", "mbr_id"}:
+                item[sample] = ""
+                masked += 1
+        result.append(item)
+    if by_key:
+        raise ValueError("Unexpected observation metadata")
+    return result, statuses, masked
+
+
 def _analyze_contrast(
     experiment_dir: Path,
     alignment_dir: Path,
@@ -127,6 +179,7 @@ def _analyze_contrast(
     q_threshold: float = 0.05,
     abs_log2fc_threshold: float = 0.58,
     skip_ineligible_cv: bool = False,
+    mbr_policy: str = "direct-only",
 ) -> dict:
     """Compare complete-case, per-run median-normalized intensities."""
     if not condition_a or not condition_b or condition_a == condition_b:
@@ -165,6 +218,8 @@ def _analyze_contrast(
         "p_value",
         "q_value",
         "significant",
+        "mbr_values_condition_a",
+        "mbr_values_condition_b",
     ]
 
     for folder in _cv_folders(alignment_dir, allow_empty=skip_ineligible_cv):
@@ -216,8 +271,16 @@ def _analyze_contrast(
         )
         if any(field in matrix_fields for field in derived_fields):
             raise ValueError(f"Reserved differential-abundance columns in {matrix_path}")
+        policy_rows, statuses, masked = apply_mbr_policy(folder, matrix_rows, list(sample_rows), mbr_policy)
+        if not policy_rows or any(not any(row[sample] for row in policy_rows) for sample in sample_rows):
+            reason = f"CV {folder.name}: no eligible positive intensities for at least one run under {mbr_policy}"
+            if not skip_ineligible_cv:
+                raise ValueError(reason)
+            skipped_cv[folder.name] = reason
+            log.event("CONTRAST_CV_SKIPPED", reason, cv_group=folder.name)
+            continue
         normalized, factors = _normalize_matrix(
-            matrix_path, list(sample_rows), matrix_rows
+            matrix_path, list(sample_rows), policy_rows
         )
 
         result_rows: list[dict[str, str]] = []
@@ -244,6 +307,8 @@ def _analyze_contrast(
                 "p_value": _format_number(test.p_value),
                 "q_value": "",
                 "significant": "false",
+                "mbr_values_condition_a": str(sum(statuses.get((row["consensus_feature_id"], sample)) in {"mbr", "mbr_id"} for sample in condition_a_samples)),
+                "mbr_values_condition_b": str(sum(statuses.get((row["consensus_feature_id"], sample)) in {"mbr", "mbr_id"} for sample in condition_b_samples)),
             }
             result_rows.append(result)
             tested_records.append((result, test.p_value))
@@ -257,6 +322,7 @@ def _analyze_contrast(
             "normalization_factors": factors,
             "input_features": len(matrix_rows),
             "excluded_missing_features": excluded,
+            "mbr_values_masked_before_normalization": masked,
             "participating_condition_a_samples": condition_a_samples,
             "participating_condition_b_samples": condition_b_samples,
         })
@@ -290,6 +356,8 @@ def _analyze_contrast(
             "cv_group": cv,
             "input_features": analysis["input_features"],
             "excluded_missing_features": analysis["excluded_missing_features"],
+            "mbr_values_masked_before_normalization": analysis["mbr_values_masked_before_normalization"],
+            "tested_features_with_mbr": sum(int(row["mbr_values_condition_a"]) + int(row["mbr_values_condition_b"]) > 0 for row in rows),
             "features": len(rows),
             "tested_features": len(rows),
             "significant_features": len(significant),
@@ -315,6 +383,7 @@ def _analyze_contrast(
                 "mean(log2(normalized condition_b FeatureQuantity))"
             ),
         },
+        "mbr_policy": mbr_policy,
         "preprocessing": {
             "normalization": "per-run median scaling within each CV",
             "global_median": "median of all observed positive intensities pooled across runs in the CV",
@@ -385,6 +454,7 @@ def analyze_alignment(
     q_threshold: float = 0.05,
     abs_log2fc_threshold: float = 0.58,
     skip_ineligible_cv: bool = False,
+    mbr_policy: str = "direct-only",
 ) -> dict:
     """Apply every TSV-defined pairwise contrast independently.
 
@@ -395,6 +465,8 @@ def analyze_alignment(
     output_dir = Path(output_dir).resolve()
     contrasts_path = Path(contrasts_path).resolve()
     conditions = _design_conditions(experiment_dir)
+    if mbr_policy not in {"direct-only", "include-mbr"}:
+        raise ValueError(f"Unknown MBR policy: {mbr_policy}")
     contrasts = read_contrasts(contrasts_path, set(conditions.values()))
     results: dict[str, dict] = {}
     for contrast in contrasts:
@@ -412,7 +484,7 @@ def analyze_alignment(
             condition_b=contrast["condition_b"],
             q_threshold=q_threshold,
             abs_log2fc_threshold=abs_log2fc_threshold,
-            skip_ineligible_cv=skip_ineligible_cv,
+            skip_ineligible_cv=skip_ineligible_cv, mbr_policy=mbr_policy,
         )
         results[contrast_id] = {
             "condition_a": contrast["condition_a"],
@@ -423,6 +495,9 @@ def analyze_alignment(
             "tested_features": result["tested_features"],
             "significant_features": result["significant_features"],
             "skipped_cv_groups": result["skipped_cv_groups"],
+            "mbr_policy": mbr_policy,
+            "tested_features_with_mbr": sum(v["tested_features_with_mbr"] for v in result["cv_groups"].values()),
+            "mbr_values_masked_before_normalization": sum(v["mbr_values_masked_before_normalization"] for v in result["cv_groups"].values()),
         }
     summary = {
         "contrasts_file": str(contrasts_path),
@@ -432,6 +507,7 @@ def analyze_alignment(
         "q_threshold": q_threshold,
         "abs_log2_fold_change_threshold": abs_log2fc_threshold,
         "preprocessing": "per-CV per-run median normalization; complete-case features per contrast",
+        "mbr_policy": mbr_policy,
         "contrast_count": len(results),
         "contrasts": results,
     }

@@ -1,4 +1,4 @@
-"""CV-stratified, OpenMS RT-aligned FLASHQuant consensus analysis."""
+"""CV-stratified native FLASHQuantConsensus analysis."""
 from .workflow import align_experiment
 from .matrix import export_consensus_matrix
 
