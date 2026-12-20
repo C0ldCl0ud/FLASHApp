@@ -25,7 +25,11 @@ on:
         type: string
         default: ""
       targeted_runtime_run:
-        description: "Optional successful C0ldCl0ud/OpenMS Windows runtime run ID (Windows-only validation installer)"
+        description: "Optional native artifact source: owner/repo@run-id (Windows-only validation installer)"
+        type: string
+        default: ""
+      targeted_simulator_run:
+        description: "Matching managed simulator artifact source: owner/repo@run-id"
         type: string
         default: ""
 
@@ -169,6 +173,12 @@ jobs:
         name: openms-${{ matrix.platform }}
         path: openms-package
 
+    - name: Validate targeted runtime selection
+      if: inputs.targeted_simulator_run != '' && inputs.targeted_runtime_run == ''
+      run: |
+        echo "::error::Simulator artifact requires a matching native runtime artifact"
+        exit 1
+
     - name: Stage OpenMS TOPP tools
       if: inputs.targeted_runtime_run == ''
       # A release: its Windows installer, arm64 .pkg (already self-contained)
@@ -183,16 +193,192 @@ jobs:
         fi
         electron/scripts/stage-openms.sh "$OPENMS_VERSION" electron/payload $TOPP_TOOLS
 
-    - name: Stage pinned targeted Windows runtime
+    - name: Stage selected targeted Windows runtime
       if: inputs.targeted_runtime_run != ''
       env:
         RUNTIME_RUN: ${{ inputs.targeted_runtime_run }}
+        SIMULATOR_RUN: ${{ inputs.targeted_simulator_run }}
+        GH_TOKEN: ${{ secrets.TARGETED_ARTIFACT_READ_TOKEN || github.token }}
       run: |
-        [[ "$RUNTIME_RUN" =~ ^[0-9]+$ ]]
-        gh run view "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS --json conclusion,headBranch --jq 'select(.conclusion=="success" and .headBranch=="build/phase-containers-windows") | .conclusion' | grep -qx success
-        gh run download "$RUNTIME_RUN" -R C0ldCl0ud/OpenMS -n openms-phase-containers-windows-x64 -D targeted-native
-        gh run download 50663341333 -R C0ldCl0ud/FlashIDA -n flashida-simulator-managed-exe -D targeted-simulator
-        python electron/scripts/stage-targeted-runtime.py targeted-native targeted-simulator/Flash.Simulator.exe electron/payload --simulator-source 4f3fef7379f4f03852851d81fdad79b4c3bf602e
+        set -euo pipefail
+        spec='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9]+
+        echo "TOPP_TOOLS=$TOPP_TOOLS FLASHQuantConsensus FileFilter PeakPickerHiRes IonMobilityBinning" >> "$GITHUB_ENV"
+    - name: Stage the .NET runtime for Thermo .raw files
+      # FileConverter's built-in .raw reader, which convert_to_mzml names on
+      # every platform, needs .NET 8 or newer (DOTNET_ROOT, set by
+      # electron/src/payload.js).
+      run: electron/scripts/stage-dotnet.sh electron/payload
+
+    - name: Stage Python with the app's requirements
+      run: |
+        electron/scripts/stage-python.sh "$PYTHON_VERSION" electron/payload requirements.txt
+        if [[ $RUNNER_OS == Windows ]]; then
+          py="electron/payload/python-$PYTHON_VERSION/python.exe"
+        else
+          py="electron/payload/python-$PYTHON_VERSION/bin/python3"
+        fi
+        "$py" -c 'import openms_insight; print("openms_insight", openms_insight.__version__)'
+        if [[ $RUNNER_OS != macOS ]]; then
+          # polars' default wheel needs AVX2 and more; the LTS build runs on
+          # any x86_64 CPU. Both ship the polars/ package, so remove the
+          # default one first: installing over it mixed files of two versions
+          # (ImportError in polars.io).
+          "$py" -m pip uninstall -y --disable-pip-version-check polars $("$py" -m pip list --format=freeze --disable-pip-version-check | grep -o '^polars-runtime[^=]*' || true)
+          "$py" -m pip install --no-warn-script-location --disable-pip-version-check 'polars-lts-cpu >= 1.0, < 2'
+          "$py" -c 'import polars, polars.io.delta; print("polars", polars.__version__)'
+        fi
+
+    - name: Copy the app into the payload
+      run: |
+        p=electron/payload
+        cp -R src utils content docs assets static example-data .streamlit app.py settings.json default-parameters.json presets.json parameter-names.json contributors.json "$p/"
+        # The license agreement on first start and the About dialog show it.
+        for f in LICENSE LICENSE.md LICENSE.txt; do if [[ -f $f ]]; then cp "$f" "$p/"; fi; done
+        # The local server only listens on loopback; the shell passes the address.
+        grep -v '^address' "$p/.streamlit/config.toml" > config.tmp && mv config.tmp "$p/.streamlit/config.toml"
+        # Read-only on macOS and Linux (see stage-python.sh), so compile now.
+        if [[ $RUNNER_OS != Windows ]]; then
+          "$p/python-$PYTHON_VERSION/bin/python3" -m compileall -q --invalidation-mode unchecked-hash "$p/src"
+        fi
+        du -sh "$p"
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+        cache-dependency-path: electron/package-lock.json
+
+    - name: Install Electron dependencies
+      # Separate from packaging, so dependency install scripts never see the
+      # signing secrets.
+      working-directory: electron
+      run: npm ci
+
+    - name: Package installer
+      # The only platform-specific step: NSIS on Windows, a signed and
+      # notarized dmg on macOS, an AppImage on Linux (electron/scripts/package.sh).
+      id: package
+      env:
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
+        APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |
+        # electron-builder's version: the release tag, else settings.json's.
+        RELEASE_TAG="${RELEASE_TAG:-$(jq -r .version settings.json)}" electron/scripts/package.sh \
+          "-c.linux.synopsis=Visualization of top-down proteomics results from FLASHDeconv and FLASHTnT"
+
+    - name: Install the app
+      # Silent install (Windows), mounted dmg with signature checks (macOS),
+      # extracted AppImage (Linux); sets APP_EXE, APP_PAYLOAD, APP_LOG, E2E_EXE.
+      env:
+        INSTALLER: ${{ steps.package.outputs.installer }}
+        SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+        NOTARIZED: ${{ secrets.APPLE_API_KEY != '' || secrets.APPLE_ID != '' }}
+      run: electron/scripts/install-app.sh "$INSTALLER"
+
+    - name: Smoke test the installed payload
+      # pyOpenMS, every TOPP tool and the Streamlit server, with the shell's environment.
+      run: node electron/scripts/smoke-payload.js "$APP_PAYLOAD" $TOPP_TOOLS
+
+    - name: Verify installed targeted runtime hashes and capabilities
+      if: inputs.targeted_runtime_run != ''
+      run: |
+        cd "$APP_PAYLOAD"
+        python-3.11/python.exe -c 'from src.targeted_acquisition.runtime import verify_bundled_runtime; verify_bundled_runtime(".")'
+        OPENMS_DATA_PATH="$(cygpath -w "$PWD/share/OpenMS")" ./openms/bin/Flash.Simulator.exe --check-runtime
+    - name: Smoke test the app
+      # Launches the app, which exits 0 once the page has created a workspace.
+      run: |
+        run=""
+        if [[ $RUNNER_OS == Linux ]]; then run="xvfb-run -a"; fi
+        $run node electron/scripts/smoke-app.js "$APP_EXE" "$APP_LOG" --timeout 300
+
+    - name: End-to-end test in the app window
+      timeout-minutes: 120
+      # Drives the installed app with Playwright: opens every page, runs the
+      # FLASHDeconv and FLASHTnT workflows (incl. FLASHAnnotator) on the
+      # example data, and checks that each Viewer draws its plots and tables.
+      run: |
+        run=""
+        if [[ $RUNNER_OS == Linux ]]; then run="xvfb-run -a"; fi
+        $run node electron/scripts/e2e.js --exe "$E2E_EXE" --out e2e-output --scenario tests/e2e/electron-workflows.js && code=0 || code=$?
+        tail -n 200 "$APP_LOG" || true
+        exit $code
+
+    - name: Archive end-to-end screenshots
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: electron-e2e-screenshots-${{ matrix.platform }}
+        path: e2e-output
+        if-no-files-found: ignore
+
+    - name: Archive installer
+      uses: actions/upload-artifact@v4
+      with:
+        name: OpenMS-App-${{ matrix.platform }}
+        path: ${{ steps.package.outputs.installer }}
+        if-no-files-found: error
+
+  # Only this job can write to the repository; the build jobs run third-party
+  # code (pip, npm, electron-builder) with a read-only token.
+  release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download installers
+      uses: actions/download-artifact@v4
+      with:
+        pattern: OpenMS-App-*
+        merge-multiple: true
+        path: dist
+
+    - name: Upload installers as release assets
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+      run: gh release upload "$RELEASE_TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
+
+  publish-web-image:
+    # On a published Release, run the full Build-and-Test pipeline AFTER the
+    # installers (incl. <INSTALLER_NAME>-Setup.exe) have been uploaded as release
+    # assets, so the Docker build's `gh release download` bundles the matching
+    # installer. build-and-test.yml builds the image, runs the apptainer +
+    # nginx + traefik integration tests, and only then stitches and pushes the
+    # multi-arch `:latest` (and versioned) tags that the k8s prod overlay pulls.
+    needs: release
+    if: github.event_name == 'release'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-and-test.yml
+    secrets: inherit
+
+        [[ "$RUNTIME_RUN" =~ $spec && "$SIMULATOR_RUN" =~ $spec ]] || {
+          echo "::error::Provide both artifact sources as owner/repo@run-id"; exit 1;
+        }
+        fetch_runtime() {
+          local source="$1" artifact="$2" destination="$3" repo run sha
+          repo="${source%@*}"
+          run="${source##*@}"
+          sha=$(gh run view "$run" -R "$repo" --json conclusion,headSha --jq 'select(.conclusion=="success") | .headSha' | tr -d '\r')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Expected successful run: $source" >&2; return 1; }
+          gh run download "$run" -R "$repo" -n "$artifact" -D "$destination" >&2
+          printf '%s' "$sha"
+        }
+        native_sha=$(fetch_runtime "$RUNTIME_RUN" openms-phase-containers-windows-x64 targeted-native)
+        simulator_sha=$(fetch_runtime "$SIMULATOR_RUN" flashida-simulator-managed-exe targeted-simulator)
+        python electron/scripts/stage-targeted-runtime.py targeted-native targeted-simulator/Flash.Simulator.exe electron/payload --openms-build "$native_sha" --simulator-source "$simulator_sha" --openms-run "$RUNTIME_RUN" --simulator-run "$SIMULATOR_RUN"
         echo "TOPP_TOOLS=$TOPP_TOOLS FLASHQuantConsensus FileFilter PeakPickerHiRes IonMobilityBinning" >> "$GITHUB_ENV"
     - name: Stage the .NET runtime for Thermo .raw files
       # FileConverter's built-in .raw reader, which convert_to_mzml names on

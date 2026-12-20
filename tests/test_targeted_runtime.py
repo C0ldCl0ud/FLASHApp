@@ -20,26 +20,83 @@ def test_consensus_capability_is_required():
         findings=runtime.check_runtime({})
     assert [r["component"] for r in findings if not r["ok"]]==["FLASHQuantConsensus"]
 
-def test_runtime_manifest_detects_tampering(tmp_path):
-    file=tmp_path/"OpenMS.dll"
-    file.write_bytes(b"native")
-    manifest={"openms_source":runtime.SOURCE_COMMIT,"simulator_source":runtime.SIMULATOR_COMMIT,"files":{"OpenMS.dll":runtime.sha256(file)}}
-    (tmp_path/"targeted-runtime.json").write_text(json.dumps(manifest))
-    assert runtime.verify_bundled_runtime(tmp_path)==manifest
-    file.write_bytes(b"changed")
-    with pytest.raises(ValueError,match="integrity"):
-        runtime.verify_bundled_runtime(tmp_path)
-
-def test_staging_rejects_incomplete_native_runtime(tmp_path):
+def staging_module():
     script=Path(__file__).resolve().parents[1]/"electron/scripts/stage-targeted-runtime.py"
     spec=importlib.util.spec_from_file_location("stage_targeted",script)
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    native=tmp_path/"native"; native.mkdir()
-    (native/"source-parent-commit.txt").write_text(runtime.SOURCE_COMMIT)
-    (native/"SHA256SUMS.txt").write_text("")
+    return module
+
+
+def fixture_native(tmp_path):
+    native=tmp_path/"native"
+    for name in [*(t+".exe" for t in runtime.FULL_WINDOWS_TOOLS), *runtime.REQUIRED_DLLS]:
+        file=native/"bin"/name
+        file.parent.mkdir(parents=True,exist_ok=True)
+        file.write_bytes(name.encode())
+    data=native/"share/OpenMS/example"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"data")
+    (native/"source-parent-commit.txt").write_text("a"*40)
+    (native/"openms-commit.txt").write_text("b"*40)
+    (native/"SHA256SUMS.txt").write_text("\n".join(
+        runtime.sha256(file)+"  "+file.relative_to(native).as_posix()
+        for root in (native/"bin",native/"share") for file in root.rglob("*") if file.is_file()))
+    simulator=tmp_path/"Flash.Simulator.exe"
+    simulator.write_bytes(b"simulator")
+    return native,simulator,tmp_path/"payload"
+
+
+def stage_fixture(paths, **changes):
+    kwargs=dict(openms_build="b"*40,simulator_source="c"*40,
+                openms_run="example/native@123",simulator_run="example/simulator@456")
+    kwargs.update(changes)
+    staging_module().stage(*paths,**kwargs)
+
+
+def test_runtime_manifest_detects_tampering(tmp_path):
+    paths=fixture_native(tmp_path)
+    stage_fixture(paths)
+    payload=paths[2]
+    manifest=runtime.verify_bundled_runtime(payload)
+    assert manifest["simulator_source"]=="c"*40
+    (payload/"openms/bin/OpenMS.dll").write_bytes(b"changed")
+    with pytest.raises(ValueError,match="integrity"):
+        runtime.verify_bundled_runtime(payload)
+
+
+def test_staging_rejects_incomplete_native_runtime(tmp_path):
+    paths=fixture_native(tmp_path)
+    (paths[0]/"bin/FLASHTnT.exe").unlink()
     with pytest.raises(ValueError,match="missing tools"):
-        module.stage(native,tmp_path/"Flash.Simulator.exe",tmp_path/"payload",runtime.SIMULATOR_COMMIT)
+        stage_fixture(paths)
+
+
+def test_staging_rejects_wrong_build(tmp_path):
+    with pytest.raises(ValueError,match="provenance"):
+        stage_fixture(fixture_native(tmp_path),openms_build="d"*40)
+
+
+def test_staging_rejects_unlisted_file(tmp_path):
+    paths=fixture_native(tmp_path)
+    (paths[0]/"bin/foreign.dll").write_bytes(b"unexpected")
+    with pytest.raises(ValueError,match="inventory"):
+        stage_fixture(paths)
+
+
+def test_staging_rejects_empty_checksums(tmp_path):
+    paths=fixture_native(tmp_path)
+    (paths[0]/"SHA256SUMS.txt").write_text("")
+    with pytest.raises(ValueError,match="inventory"):
+        stage_fixture(paths)
+
+
+def test_installed_inventory_rejects_extra_files(tmp_path):
+    paths=fixture_native(tmp_path)
+    stage_fixture(paths)
+    (paths[2]/"openms/bin/extra.dll").write_bytes(b"unexpected")
+    with pytest.raises(ValueError,match="inventory"):
+        runtime.verify_bundled_runtime(paths[2])
 
 
 def test_simulator_rejects_old_executable(tmp_path):

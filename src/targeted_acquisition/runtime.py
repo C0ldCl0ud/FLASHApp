@@ -2,14 +2,15 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
 TOOLS = ("FileConverter", "FileFilter", "IonMobilityBinning", "PeakPickerHiRes", "FLASHDeconv", "FLASHQuantConsensus")
-SOURCE_COMMIT = "13c724aa6e9f25f65f973db2584a942e89c0609d"
-SIMULATOR_COMMIT = "4f3fef7379f4f03852851d81fdad79b4c3bf602e"
+FULL_WINDOWS_TOOLS = (*TOOLS, "FLASHTnT", "FLASHAnnotator", "DecoyDatabase")
+REQUIRED_DLLS = ("OpenMS.dll", "OpenMS_CLI.dll", "OpenSwathAlgo.dll")
 
 
 def bundled_simulator():
@@ -61,14 +62,31 @@ def check_runtime(settings, *, simulation=False, simulator=""):
     return findings
 
 
+def valid_revision(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def runtime_files(payload):
+    payload = Path(payload)
+    return {p.relative_to(payload).as_posix(): p for root in
+            (payload/"openms/bin", payload/"share/OpenMS") for p in root.rglob("*") if p.is_file()}
+
+
 def verify_bundled_runtime(payload):
-    """Verify the pinned runtime manifest and staged file hashes."""
+    """Verify recorded provenance and complete staged file inventory."""
     payload = Path(payload)
     manifest = json.loads((payload/"targeted-runtime.json").read_text(encoding="utf-8"))
-    if manifest["openms_source"] != SOURCE_COMMIT or manifest["simulator_source"] != SIMULATOR_COMMIT:
-        raise ValueError("Unexpected targeted runtime source revision")
-    for rel, expected in manifest["files"].items():
-        target = (payload/rel).resolve()
-        if not target.is_relative_to(payload.resolve()) or not target.is_file() or sha256(target) != expected:
+    if manifest.get("schema_version") != 1 or any(not valid_revision(manifest.get(key))
+            for key in ("openms_source", "openms_build", "simulator_source")):
+        raise ValueError("Invalid targeted runtime provenance")
+    actual = runtime_files(payload)
+    required = {"openms/bin/"+t+".exe" for t in FULL_WINDOWS_TOOLS}
+    required.update("openms/bin/"+d for d in (*REQUIRED_DLLS, "Flash.Simulator.exe"))
+    if not required <= actual.keys() or not any(p.startswith("share/OpenMS/") for p in actual):
+        raise ValueError("Incomplete installed runtime")
+    if set(manifest["files"]) != set(actual):
+        raise ValueError("Runtime integrity inventory mismatch")
+    for rel, target in actual.items():
+        if not target.resolve().is_relative_to(payload.resolve()) or sha256(target) != manifest["files"][rel]:
             raise ValueError(f"Runtime integrity check failed: {rel}")
     return manifest
