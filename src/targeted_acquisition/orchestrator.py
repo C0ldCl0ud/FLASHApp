@@ -43,7 +43,6 @@ def plan_from_workflow(workflow):
 
 
 def execute_experiment(workflow):
-    from src.TargetedAcquisitionWorkflow import SCIENTIFIC_KEYS
     import sys
     import shutil
     backend = str(Path(__file__).resolve().parents[1] / "targeted_backend")
@@ -56,6 +55,10 @@ def execute_experiment(workflow):
     for key, value in settings.items():
         if key.endswith("-executable") and not shutil.which(value):
             raise ValueError(f"Native executable unavailable: {key}: {value}")
+    cache = Path(workflow.workflow_dir).resolve()/"tdp-cache"
+    p.update(settings)
+    p["_targeted_cache"] = str(cache)
+    p["_targeted_pid_dir"] = str(workflow.executor.pid_dir)
     root = Path(workflow.results_dir).resolve() / ("targeted-" + uuid4().hex)
     root.mkdir(parents=True)
     controller = ExperimentController(root, mode, plan)
@@ -77,14 +80,14 @@ def execute_experiment(workflow):
         return False
     job = root / "job.json"
     simulation.write_json(job,dict(experiment_id=record["experiment_id"],plan=plan,
-        settings={k:p[k] for k in SCIENTIFIC_KEYS if k in p},
-        cache_dir=str(Path(workflow.workflow_dir).resolve()/"tdp-cache")))
+        settings=settings,
+        cache_dir=str(cache)))
     launch = root / "launch.json"
     simulation.write_json(launch,{"state":"running","experiment_id":record["experiment_id"]})
     stages = ["prepare","deconvolve","consensus"] + (["statistics"] if plan["contrasts"] else []) + ["inclusion"]
     for stage in stages:
         if not workflow.executor.run_python("targeted_stage",{"job":str(job),"out":str(root),"stage":stage}):
-            simulation.write_json(launch,{"state":"failed","stage":stage})
+            simulation.write_json(launch,{"state":"failed","stage":stage,"experiment_id":record["experiment_id"]})
             return False
     simulation.write_json(launch,{"state":"complete","experiment_id":record["experiment_id"]})
     try:

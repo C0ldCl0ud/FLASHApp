@@ -91,7 +91,7 @@ def wsl_python(project: str, environment: str) -> str:
 
 def producer_command(*, project: str, environment: str, input_file: str,
                      run_dir: str, cv: str = "", max_scans: str = "",
-                     replay_mode: str = "recorded-cv") -> list[str]:
+                     replay_mode: str = "recorded-cv", cache_dir=None, tools=None) -> list[str]:
     source = Path(input_file)
     if source.suffix.lower() not in (".raw", ".mzml") or not source.is_file():
         raise ValueError("Choose an existing MS1 .raw or .mzML file.")
@@ -99,7 +99,11 @@ def producer_command(*, project: str, environment: str, input_file: str,
     script += (" -m tdp_instrument_simulator --input " +
                shlex.quote(str(source.resolve()) if is_wsl() else to_wsl_path(source.resolve())) +
                " --output-dir " + shlex.quote(to_wsl_path(run_dir)) +
-               " --cache-dir .cache/data")
+               " --cache-dir " + shlex.quote(str(cache_dir) if cache_dir else ".cache/data"))
+    for key, value in (tools or {}).items():
+        if key not in ("fileconverter", "peakpicker", "ionmobilitybinning"):
+            raise ValueError(f"Unknown replay tool: {key}")
+        script += " --" + key + " " + shlex.quote(str(value))
     if replay_mode not in ("recorded-cv", "native-cycle"):
         raise ValueError("Invalid FAIMS replay mode.")
     script += " --replay-mode " + shlex.quote(replay_mode)
@@ -354,6 +358,37 @@ def _kill(proc: subprocess.Popen | None) -> None:
         proc.kill()
 
 
+def native_producer_command(source, folder, cache, tools, replay_mode, cv="", limit=""):
+    """Run the bundled producer in the same Windows Python environment as analysis."""
+    import sys
+    backend = Path(__file__).resolve().parents[1] / "targeted_backend"
+    # Use -m with an explicit bundled package path instead of requiring a checkout.
+    command = [sys.executable, "-u", "-c",
+        "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('tdp_instrument_simulator',run_name='__main__')",
+        str(backend), "--input", str(source), "--output-dir", str(folder),
+        "--cache-dir", str(cache), "--replay-mode", replay_mode]
+    for key, value in tools.items():
+        command.extend(["--" + key, str(value)])
+    if cv: command.extend(["--cv", cv])
+    if limit: command.extend(["--max-scans", limit])
+    return command
+
+
+def tracked_spawn(command, pid_dir=None, **kwargs):
+    """Use the template's birth-time markers for both replay subprocesses."""
+    proc = subprocess.Popen(command, **kwargs)
+    if pid_dir is not None:
+        from src.workflow.process_state import register_process_marker
+        marker = Path(pid_dir) / str(proc.pid)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            register_process_marker(marker, proc.pid)
+        except BaseException:
+            _kill(proc)
+            raise
+    return proc
+
+
 def execute(params: dict, workflow_dir: Path, logger) -> bool:
     if not supported_host():
         raise RuntimeError("FLASHIda MS1 simulation requires Windows or WSL with Windows interop.")
@@ -373,16 +408,20 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     if targeting != "none":
         raise ValueError("Only baseline targeting=none is supported in this milestone.")
     backend = Path(__file__).resolve().parents[1] / "targeted_backend"
-    project = str(backend) if is_wsl() else to_wsl_path(backend)
+    project = str(backend)
+    cache = Path(params.get("_targeted_cache") or Path(workflow_dir)/"tdp-cache").resolve()
+    tools = {k: params[k+"-executable"] for k in ("fileconverter","peakpicker","ionmobilitybinning") if k+"-executable" in params}
+    pid_dir = params.get("_targeted_pid_dir")
     root = run_root(workflow_dir, params)
     root.mkdir(parents=True, exist_ok=True)
     folder = root / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                      + "_" + uuid4().hex[:8])
     folder.mkdir()
     (folder / "method.json").write_bytes(method.read_bytes())
-    command = producer_command(project=project, environment=env,
-                               input_file=str(source), run_dir=str(folder),
-                               cv=cv, max_scans=limit, replay_mode=replay_mode)
+    command = (native_producer_command(source, folder, cache, tools, replay_mode, cv, limit)
+               if os.name == "nt" else producer_command(project=project, environment=env,
+                   input_file=str(source), run_dir=str(folder), cv=cv, max_scans=limit,
+                   replay_mode=replay_mode, cache_dir=cache, tools=tools))
     meta = {"state": "preparing", "source": str(source), "method": str(method),
             "cv": cv, "requested_replay_mode": replay_mode, "max_scans": limit or "all", "run_directory": str(folder),
             "sample_id": str(params.get("sample-id") or ""),
@@ -395,7 +434,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     producer = consumer = None
     try:
         logger.log("Preparing centroided MS1 input in WSL...")
-        producer = subprocess.Popen(command, stdout=subprocess.PIPE,
+        producer = tracked_spawn(command, pid_dir, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True,
                                     errors="replace", bufsize=1,
                                     **({"start_new_session": True} if is_wsl() else {}))
@@ -413,7 +452,7 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
             raise RuntimeError("Producer did not publish the M3 replay plan; update the bundled simulator producer.")
         logger.log("Starting FLASHIda standalone native acquisition simulator...")
         meta["state"] = "running"
-        consumer = subprocess.Popen(consumer_command(exe, folder),
+        consumer = tracked_spawn(consumer_command(exe, folder), pid_dir,
                                     cwd=str(exe.parent), stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True,
                                     errors="replace", bufsize=1,
@@ -448,6 +487,11 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     finally:
         _kill(producer)
         _kill(consumer)
+        if pid_dir is not None:
+            from src.workflow.process_state import prune_exited_marker
+            for child in (producer, consumer):
+                if child is not None:
+                    prune_exited_marker(Path(pid_dir) / str(child.pid))
         meta["ended_utc"] = datetime.now(timezone.utc).isoformat()
         write_json(folder / "simulation.json", meta)
 

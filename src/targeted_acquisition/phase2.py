@@ -18,6 +18,10 @@ def reviewed_request(workflow_dir, request):
     if not (folder.parent.parent / "complete").is_file():
         raise ValueError("Parent MS1 experiment is incomplete")
     manifest = ms2.verify_launch(request)
+    from .controller import STATE_FILE
+    record = ms2.read_json(folder.parent.parent / STATE_FILE)
+    if manifest["experiment_id"] != record["experiment_id"] or manifest["source"] != record["source"]:
+        raise ValueError("MS2 queue does not belong to this experiment")
     if manifest["source"] != "instrument":
         raise ValueError("Simulation queues are export-only")
     return manifest

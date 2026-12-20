@@ -106,7 +106,11 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
                 text("simulator-executable", "Flash.Simulator.exe path")
                 text("simulation-method", "Untargeted FLASHIda method JSON")
                 text("simulation-output-root", "Shared Windows replay output folder")
-                text("wsl-environment", "WSL replay Conda environment", "openms-experiments")
+                import os
+                if os.name != "nt":
+                    text("wsl-environment", "WSL replay Conda environment", "openms-experiments")
+                else:
+                    st.caption("Replay uses the installed FLASHApp Python environment and configured native tools.")
                 choice("faims-replay-mode", "recorded-cv", "FAIMS replay mode", ["recorded-cv","native-cycle"])
             else:
                 text("executable", "Instrument Flash.exe path")
@@ -152,6 +156,11 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             st.caption("Prepare a reviewable queue after analysis. Real MS2 requires a fresh Xcalibur sequence and operator approval.")
 
     def input_problems(self):
+        if self._is_online_mode():
+            return "Targeted acquisition requires local FLASHApp on the acquisition PC."
+        base_problem = super().input_problems()
+        if base_problem:
+            return base_problem
         from src.targeted_acquisition.orchestrator import plan_from_workflow
         from types import SimpleNamespace
         params = self.parameter_manager.get_parameters_from_json()
@@ -167,6 +176,14 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
         except (ValueError, OSError, KeyError, TypeError) as exc:
             return str(exc)
         return ''
+
+    def _new_run(self):
+        # The approved request belongs to exactly one immutable run snapshot.
+        super()._new_run()
+        stored = self.parameter_manager.read_parameters_strict()
+        if stored.pop("targeted-ms2-request", None) is not None:
+            self.parameter_manager.write_parameters(stored)
+            st.session_state.pop(self.parameter_manager.param_prefix+"targeted-ms2-request", None)
 
     def execution(self) -> bool:
         from src.targeted_acquisition.orchestrator import execute_experiment

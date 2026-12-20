@@ -51,12 +51,14 @@ def render_ms2(workflow, root):
                 from .phase2 import reviewed_request
                 try:
                     reviewed_request(workflow.workflow_dir,request)
-                    # Use native parameter manager and run lifecycle, not an unmanaged thread.
-                    prefix = workflow.parameter_manager.param_prefix
-                    st.session_state[prefix+"targeted-ms2-request"] = request
-                    if not workflow.parameter_manager.save_parameters():
-                        raise ValueError("Could not save reviewed queue")
+                    # Restore the parent settings and native follow-up metadata.
+                    parent = workflow.run_id
+                    if not workflow.follow_up(parent, changes={"targeted-ms2-request":request},
+                                              note="Reviewed targeted MS2 acquisition"):
+                        raise ValueError("Parent run parameters unavailable")
                     workflow.start_workflow()
+                    if workflow.run_id == parent:
+                        raise ValueError("Targeted MS2 was not started")
                 except (ValueError,OSError,KeyError) as exc:
                     st.error(str(exc))
                 else:

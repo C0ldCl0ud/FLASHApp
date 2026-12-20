@@ -37,9 +37,19 @@ def prepare_spectral_aliases(spectra, run_ids, folder):
             if alias.resolve() != source:
                 raise ValueError(f"Existing spectral alias points elsewhere: {alias}")
         elif alias.exists():
-            raise FileExistsError(alias)
+            if not alias.samefile(source):
+                raise FileExistsError(alias)
         else:
-            alias.symlink_to(source)
+            # Hard links need no Windows symlink privilege on the same volume.
+            # Across volumes fall back to a real copy only on Windows.
+            import os
+            if os.name == "nt":
+                try:
+                    os.link(source, alias)
+                except OSError:
+                    shutil.copy2(source, alias)
+            else:
+                alias.symlink_to(source)
         aliases.append(alias)
     return aliases
 
