@@ -8,7 +8,6 @@ from . import simulation, ms2
 from .experiment import validated_plan
 from .controller import ExperimentController, ready_for_analysis, STATE_FILE
 from .comparison_experiment import compare_experiment
-from src.workflow.ExperimentalDesign import load_design
 
 
 def plan_from_workflow(workflow):
@@ -20,15 +19,8 @@ def plan_from_workflow(workflow):
         if isinstance(selected, str):
             selected = [selected]
         paths = [str(Path(x).resolve()) for x in workflow.file_manager.get_files(selected)]
-        design = load_design(workflow.workflow_dir, paths)
-        seen = set()
-        for path, row in zip(paths, design.to_dict("records"), strict=True):
-            key = (row["condition"], row["replicate"])
-            if not key[0] or key in seen or row["fraction"] != 1:
-                raise ValueError("Assign distinct biological samples; fractions and technical replicates are unsupported")
-            seen.add(key)
-            runs.append(dict(file_path=path, sample_id=f"sample_{len(runs)+1}", condition=key[0],
-                             biological_replicate=len(runs)+1))
+        from .sample_design import simulation_runs
+        runs = simulation_runs(p.get("simulation-samples", []), paths)
     elif mode == "instrument":
         if os.name != "nt":
             raise ValueError("Instrument acquisition requires FLASHApp on the Windows instrument PC")

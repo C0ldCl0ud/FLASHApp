@@ -38,32 +38,50 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             if self.current_mode() == "simulation":
                 self.ui.select_input_file("mzML-files", name="Recorded MS1 files", multiple=True,
                     reactive=True, upload=dict(file_types=["raw", "mzML"], suggest_folders=True))
-                self.ui.experimental_design("mzML-files", suggest=True)
-            else:
-                self.planned_sample_table()
+            self.sample_table()
             self.ui.input_widget("tdp-contrasts", "", "Contrasts (condition A,condition B; one per line)",
                 widget_type="textarea")
 
-    def planned_sample_table(self):
-        """Future RAW names do not exist yet; keep editable rows in run parameters."""
+    def sample_table(self):
+        """One design editor for recorded and planned MS1 acquisitions."""
         import pandas as pd
         from src.workflow.StreamlitUI import editor_table
-        from src.targeted_acquisition.sample_design import COLUMNS, normalize_rows
+        from src.targeted_acquisition.sample_design import COLUMNS, normalize_rows, align_recorded_rows
+        mode = self.current_mode()
         prefix = self.parameter_manager.param_prefix
-        param_key = prefix + "instrument-samples"
-        stored = st.session_state.get(param_key, self.params.get("instrument-samples", []))
+        param_key = prefix + mode + "-samples"
+        stored = st.session_state.get(param_key, self.params.get(mode + "-samples", []))
         rows = normalize_rows(stored)
+        if mode == "simulation":
+            selected = st.session_state.get(prefix + "mzML-files", self.params.get("mzML-files", [])) or []
+            if isinstance(selected, str):
+                selected = [selected]
+            paths = [str(p) for p in self.file_manager.get_files(selected)]
+            # Import previous native design assignments for existing workspaces.
+            legacy = load_design(self.workflow_dir, paths).to_dict("records") if paths else []
+            rows = align_recorded_rows(rows, paths, legacy)
         table = pd.DataFrame(rows, columns=COLUMNS).astype(
             {"file": "string", "condition": "string", "replicate": "Int64", "sample_id": "string"})
-        editor_key = "_targeted-planned-" + prefix
+        editor_key = "_targeted-design-" + prefix + mode
+        # A selection change must reset the editor's positional edit buffer.
+        if mode == "simulation":
+            import hashlib
+            editor_key += "-" + hashlib.sha256(json.dumps(paths).encode()).hexdigest()[:16]
         base = editor_table(st.session_state, editor_key, table)
         st.markdown("**Experimental design**")
-        st.caption("Add one row per planned MS1 injection. RAW names must be fresh. Replicates are biological replicates within each condition.")
-        edited = st.data_editor(base, key=editor_key, num_rows="dynamic", hide_index=True,
-            column_config={
-                "file": st.column_config.TextColumn("RAW name"),
+        st.caption("One row per biological sample. Replicate numbers are within each condition. "
+                   "Sample ID defaults to the filename stem.")
+        if mode == "instrument":
+            st.caption("Add or remove rows for future RAW files; names must be fresh.")
+        else:
+            st.caption("Rows follow the selected recorded files. Change the file selection above to add or remove rows.")
+        edited = st.data_editor(base, key=editor_key,
+            num_rows="dynamic" if mode == "instrument" else "fixed",
+            disabled=["file"] if mode == "simulation" else [],
+            hide_index=True, column_config={
+                "file": st.column_config.TextColumn("MS1 file / RAW name"),
                 "condition": st.column_config.TextColumn("Condition"),
-                "replicate": st.column_config.NumberColumn("Replicate", min_value=1, step=1),
+                "replicate": st.column_config.NumberColumn("Biological replicate", min_value=1, step=1),
                 "sample_id": st.column_config.TextColumn("Sample ID (optional)"),
             })
         st.session_state[param_key] = normalize_rows(edited.astype(object).where(edited.notna(), None).to_dict("records"))
