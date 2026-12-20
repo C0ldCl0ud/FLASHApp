@@ -61,7 +61,8 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             selected = st.session_state.get(prefix + "mzML-files", self.params.get("mzML-files", [])) or []
             if isinstance(selected, str):
                 selected = [selected]
-            paths = [str(p) for p in self.file_manager.get_files(selected)]
+            # An empty selection is valid while configuring a new experiment.
+            paths = [str(p) for p in self.file_manager.get_files(selected)] if selected else []
             # Import previous native design assignments for existing workspaces.
             legacy = load_design(self.workflow_dir, paths).to_dict("records") if paths else []
             rows = align_recorded_rows(rows, paths, legacy)

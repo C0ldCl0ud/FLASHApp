@@ -44,3 +44,28 @@ class PlannedSampleTests(unittest.TestCase):
                 dict(file="AB.raw", condition="A", replicate=1)]
         with self.assertRaisesRegex(ValueError, "Technical replicates"):
             simulation_runs(rows, ["/raw/AA.raw", "/raw/AB.raw"])
+
+
+    def test_empty_simulation_selection_renders_design_editor(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from src.TargetedAcquisitionWorkflow import TargetedAcquisitionWorkflow
+        state = {}
+        manager = SimpleNamespace(param_prefix="test-", save_parameters=Mock())
+        files = Mock()
+        files.get_files.side_effect = ValueError("No files found")
+        workflow = SimpleNamespace(
+            current_mode=lambda: "simulation",
+            parameter_manager=manager, params={}, file_manager=files,
+            workflow_dir=Path("."),
+        )
+        with patch("src.TargetedAcquisitionWorkflow.st.session_state", state), \
+             patch("src.TargetedAcquisitionWorkflow.st.markdown"), \
+             patch("src.TargetedAcquisitionWorkflow.st.caption"), \
+             patch("src.workflow.StreamlitUI.editor_table", side_effect=lambda state, key, table: table), \
+             patch("src.TargetedAcquisitionWorkflow.st.data_editor", side_effect=lambda table, **kwargs: table) as editor:
+            TargetedAcquisitionWorkflow.sample_table(workflow)
+        files.get_files.assert_not_called()
+        self.assertTrue(editor.call_args.args[0].empty)
+        self.assertEqual(state["test-simulation-samples"], [])
+        manager.save_parameters.assert_called_once()
