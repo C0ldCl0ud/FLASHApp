@@ -360,8 +360,6 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     source = Path(str(params.get("ms1-source") or "").strip()).resolve()
     exe = Path(str(params.get("simulator-executable") or "").strip()).resolve()
     method = Path(str(params.get("simulation-method") or "").strip()).resolve()
-    backend = Path(__file__).resolve().parents[1] / "targeted_backend"
-    project = str(backend) if is_wsl() else to_wsl_path(backend)
     env = str(params.get("wsl-environment") or "openms-experiments").strip()
     cv = str(params.get("faims-cv") or "").strip()
     limit = str(params.get("scan-limit") or "").strip()
@@ -374,6 +372,8 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     targeting = (parsed.get("precursor_selection") or {}).get("targeting", "none")
     if targeting != "none":
         raise ValueError("Only baseline targeting=none is supported in this milestone.")
+    backend = Path(__file__).resolve().parents[1] / "targeted_backend"
+    project = str(backend) if is_wsl() else to_wsl_path(backend)
     root = run_root(workflow_dir, params)
     root.mkdir(parents=True, exist_ok=True)
     folder = root / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

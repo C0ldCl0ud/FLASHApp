@@ -86,9 +86,13 @@ def test_baseline_rejects_inclusion_method_before_launch(tmp_path):
     class Logger:
         def log(self, text):
             pass
-    with patch.object(sim, "os", SimpleNamespace(name="nt")):
+    with patch.object(sim, "os", SimpleNamespace(name="nt")), \
+         patch.object(sim, "to_wsl_path", side_effect=AssertionError("Path conversion before method validation")) as translate, \
+         patch.object(sim.subprocess, "Popen", side_effect=AssertionError("Unexpected process launch")) as launch:
         with pytest.raises(ValueError, match="baseline"):
             sim.execute(params, tmp_path, Logger())
+        translate.assert_not_called()
+        launch.assert_not_called()
     assert not (tmp_path / "runs").exists()
 
 
