@@ -1,13 +1,22 @@
-"""Targeted MS1 analysis using the FLASHApp workflow lifecycle."""
+"""Two-phase targeted experiment on the FLASHApp workflow lifecycle."""
 import json
 from pathlib import Path
 import uuid
 import streamlit as st
 from src.workflow.WorkflowManager import WorkflowManager
 from src.workflow.ExperimentalDesign import load_design
+from src.targeted_acquisition.instrument import InstrumentAcquisition
+
+SCIENTIFIC_KEYS = ("min-mass-da","min-charge","min-qscore","top-fraction",
+    "rt-margin-seconds","q-threshold","abs-log2fc-threshold","faims-mode",
+    "min-run-fraction","mbr-fdr","mbr-policy","consensus-threads",
+    "rt-filter-enabled","rt-min-minutes","rt-max-minutes",
+    "priority-quality","priority-diff-abundance","priority-conditional",
+    "fileconverter-executable","filefilter-executable","ionmobilitybinning-executable",
+    "peakpicker-executable","flashdeconv-executable","consensus-executable")
 
 
-class TargetedAcquisitionWorkflow(WorkflowManager):
+class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
     multi_run = True
     configure_page = Path("content/TargetedAcquisition/Configure.py")
     run_page = Path("content/TargetedAcquisition/Run.py")
@@ -17,103 +26,103 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
     def __init__(self):
         super().__init__("Targeted acquisition", st.session_state["workspace"])
 
+    def current_mode(self):
+        return st.session_state.get(self.parameter_manager.param_prefix + "acquisition-mode",
+                                    self.params.get("acquisition-mode", "simulation"))
+
     def analysis_section(self):
         with st.container(border=True):
-            st.markdown("##### Your analysis")
-            self.ui.select_input_file("mzML-files", name="Completed MS1 acquisitions",
-                multiple=True, reactive=True,
-                upload=dict(file_types=["raw", "mzML"], suggest_folders=True))
-            st.caption("Generate CV-specific consensus and targeted MS2 inclusion lists.")
+            st.markdown("##### 1 · Acquisition mode and samples")
+            self.ui.input_widget("acquisition-mode", "simulation", "MS1 acquisition mode",
+                widget_type="selectbox", options=["instrument", "simulation"], reactive=True)
+            if self.current_mode() == "simulation":
+                self.ui.select_input_file("mzML-files", name="Recorded MS1 files", multiple=True,
+                    reactive=True, upload=dict(file_types=["raw", "mzML"], suggest_folders=True))
+                self.ui.experimental_design("mzML-files", suggest=True)
+            else:
+                self.ui.input_widget("instrument-samples", "", "Samples (RAW name, sample ID, condition, replicate; one per line)",
+                    widget_type="textarea", help="Use fresh RAW names without extension. Example: AA_MS1,AA,acetate,1")
+            self.ui.input_widget("tdp-contrasts", "", "Contrasts (condition A,condition B; one per line)",
+                widget_type="textarea")
 
-    @st.fragment
     def configure(self):
-        self.ui.experimental_design("mzML-files", suggest=True)
-        self.ui.input_widget("tdp-contrasts", "", "Contrasts (one condition A,condition B per line)", widget_type="textarea")
-        for key, default, label in [
-            ("min-mass-da", 0.0, "Minimum mass (Da)"),
-            ("min-charge", 0, "Minimum charge"),
-            ("rt-margin-seconds", 30.0, "RT margin (seconds)"),
-            ("abs-log2fc-threshold", 0.58, "Absolute log2 fold-change threshold"),
-        ]:
-            self.ui.input_widget(key, default, label, min_value=0 if isinstance(default, int) else 0.0,
-                                 step_size=1 if isinstance(default, int) else .01)
-        for key, default, label in [
-            ("min-qscore", .8, "Minimum median Qscore2D"),
-            ("top-fraction", .5, "Top abundance fraction"),
-            ("q-threshold", .05, "Adjusted p-value threshold"),
-            ("min-run-fraction", .25, "Minimum direct run fraction"),
-        ]:
-            self.ui.input_widget(key, default, label, min_value=0.0, max_value=1.0, step_size=.01)
-        self.ui.input_widget("faims-mode", "auto", "FAIMS mode", widget_type="selectbox", options=["auto", "require"])
-        self.ui.input_widget("mbr-fdr", .01, "Native MBR FDR (-1 disables MBR)",
-                             min_value=-1.0, max_value=1.0, step_size=.01)
-        self.ui.input_widget("mbr-policy", "direct-only", "Statistical MBR policy", widget_type="selectbox",
-                             options=["direct-only", "include-mbr"])
-        self.ui.input_widget("consensus-threads", 1, "Consensus threads", min_value=1)
-        self.ui.input_widget("rt-filter-enabled", False, "Filter RT window", widget_type="checkbox")
-        self.ui.input_widget("rt-min-minutes", 5.0, "Minimum RT (minutes)", min_value=0.0, step_size=.5)
-        self.ui.input_widget("rt-max-minutes", 30.0, "Maximum RT (minutes)", min_value=0.0, step_size=.5)
-        for reason in ("quality", "diff-abundance", "conditional"):
-            self.ui.input_widget("priority-" + reason, 2, "Priority: " + reason, min_value=0)
-        with st.expander("Native executable paths"):
-            for key, default in [("fileconverter", "FileConverter"), ("filefilter", "FileFilter"),
-                                 ("ionmobilitybinning", "IonMobilityBinning"), ("peakpicker", "PeakPickerHiRes"),
-                                 ("flashdeconv", "FLASHDeconv"), ("consensus", "FLASHQuantConsensus")]:
-                self.ui.input_widget(key + "-executable", default, default + " executable", widget_type="text")
+        def text(key, name, default=""):
+            self.ui.input_widget(key, default, name, widget_type="text")
+        def number(key, default, label, maximum=None, step=None):
+            low = 0 if isinstance(default, int) else 0.0
+            self.ui.input_widget(key, default, label, min_value=low, max_value=maximum,
+                step_size=step or (1 if isinstance(default, int) else .01))
+        def choice(key, default, label, options):
+            self.ui.input_widget(key, default, label, widget_type="selectbox", options=options)
+        with st.expander("2 · Initial MS1 acquisition", expanded=True):
+            if self.current_mode() == "simulation":
+                text("simulator-executable", "Flash.Simulator.exe path")
+                text("simulation-method", "Untargeted FLASHIda method JSON")
+                text("simulation-output-root", "Shared Windows replay output folder")
+                text("wsl-environment", "WSL replay Conda environment", "openms-experiments")
+                choice("faims-replay-mode", "recorded-cv", "FAIMS replay mode", ["recorded-cv","native-cycle"])
+            else:
+                text("executable", "Instrument Flash.exe path")
+                text("raw-files", "Instrument RAW output folder")
+                text("instrument-ms1-method", "Untargeted MS1 method JSON")
+                st.caption("Arm the FLASHApp watcher before starting the matching Xcalibur sequence.")
+        with st.expander("3 · FAIMS preprocessing and FLASHDeconv", expanded=True):
+            choice("faims-mode", "auto", "FAIMS mode", ["auto","require"])
+            self.ui.input_widget("rt-filter-enabled", False, "Filter RT window", widget_type="checkbox")
+            number("rt-min-minutes", 5.0, "Minimum RT (minutes)", step=.5)
+            number("rt-max-minutes", 30.0, "Maximum RT (minutes)", step=.5)
+            number("min-mass-da", 0.0, "Minimum mass (Da)")
+            number("min-charge", 0, "Minimum charge")
+            with st.expander("Preprocessing executable paths"):
+                for key, default in [("fileconverter","FileConverter"),("filefilter","FileFilter"),
+                    ("ionmobilitybinning","IonMobilityBinning"),("peakpicker","PeakPickerHiRes"),("flashdeconv","FLASHDeconv")]:
+                    text(key+"-executable", default+" executable", default)
+        with st.expander("4 · Native consensus and quantification", expanded=True):
+            number("min-run-fraction", .25, "Minimum direct run fraction", 1.0)
+            self.ui.input_widget("mbr-fdr", .01, "Native MBR FDR (-1 disables MBR)",
+                min_value=-1.0, max_value=1.0, step_size=.01)
+            number("consensus-threads", 1, "Consensus threads")
+            text("consensus-executable", "FLASHQuantConsensus executable", "FLASHQuantConsensus")
+        with st.expander("5 · Differential abundance", expanded=True):
+            choice("mbr-policy", "direct-only", "Statistical MBR policy", ["direct-only","include-mbr"])
+            number("q-threshold", .05, "Adjusted p-value threshold", 1.0)
+            number("abs-log2fc-threshold", .58, "Absolute log2 fold-change threshold")
+        with st.expander("6 · Inclusion list selection", expanded=True):
+            number("min-qscore", .8, "Minimum median Qscore2D", 1.0)
+            number("top-fraction", .5, "Top abundance fraction", 1.0)
+            number("rt-margin-seconds", 30.0, "RT margin (seconds)")
+            for reason in ("quality","diff-abundance","conditional"):
+                number("priority-"+reason, 2, "Priority: "+reason)
+        with st.expander("7 · Sample-specific targeted MS2", expanded=True):
+            choice("ms2-conditional", "detected_condition", "Conditional targets",
+                ["detected_condition","detected_sample","all_measured"])
+            choice("ms2-differential", "both_conditions", "Differential targets",
+                ["both_conditions","higher_condition","all_measured"])
+            choice("ms2-quality", "all_measured", "Quality targets", ["all_measured","detected_sample"])
+            choice("ms2-rt", "master", "RT scheduling", ["master","sample_apex"])
+            self.ui.input_widget("ms2-strict", True, "Strict inclusion", widget_type="checkbox")
+            text("ms2-method", "Targeted MS2 method template JSON")
+            st.caption("Prepare a reviewable queue after analysis. Real MS2 requires a fresh Xcalibur sequence and operator approval.")
 
     def execution(self) -> bool:
+        from src.targeted_acquisition.orchestrator import execute_experiment
         try:
-            selected = self.params.get("mzML-files") or []
-            if isinstance(selected, str):
-                selected = [selected]
-            paths = [str(Path(p).resolve()) for p in self.file_manager.get_files(selected)]
-            if not paths or len({Path(p).stem.casefold() for p in paths}) != len(paths):
-                raise ValueError("Select uniquely named acquisitions")
-            design = load_design(self.workflow_dir, paths)
-            runs = []
-            seen = set()
-            for path, row in zip(paths, design.to_dict("records"), strict=True):
-                key = (row["condition"], row["replicate"])
-                if not key[0] or key in seen or row["fraction"] != 1:
-                    raise ValueError("Assign distinct biological samples; fractions and technical replicates are not supported")
-                seen.add(key)
-                index = len(runs) + 1
-                runs.append(dict(file_path=path, sample_id=f"sample_{index}", condition=key[0], biological_replicate=index))
-            contrasts = []
-            for line in self.params.get("tdp-contrasts", "").splitlines():
-                if line.strip():
-                    a, b = [v.strip() for v in line.split(",")]
-                    contrasts.append(dict(contrast_id=f"contrast_{len(contrasts)+1}", condition_a=a, condition_b=b))
-            root = Path(self.results_dir).resolve() / ("targeted-" + uuid.uuid4().hex)
-            root.mkdir(parents=True)
-            job = root / "job.json"
-            job.write_text(json.dumps(dict(experiment_id=root.name, plan=dict(runs=runs, contrasts=contrasts),
-                settings={k: self.params[k] for k in ("min-mass-da","min-charge","min-qscore","top-fraction",
-                    "rt-margin-seconds","q-threshold","abs-log2fc-threshold","faims-mode",
-                    "min-run-fraction","mbr-fdr","mbr-policy","consensus-threads",
-                    "rt-filter-enabled","rt-min-minutes","rt-max-minutes",
-                    "priority-quality","priority-diff-abundance","priority-conditional",
-                    "fileconverter-executable","filefilter-executable","ionmobilitybinning-executable",
-                    "peakpicker-executable","flashdeconv-executable","consensus-executable") if k in self.params},
-                cache_dir=str(Path(self.workflow_dir).resolve() / "tdp-cache"))), encoding="utf-8")
-            stages = ["prepare", "deconvolve", "consensus"] + (["statistics"] if contrasts else []) + ["inclusion"]
-            for stage in stages:
-                if not self.executor.run_python("targeted_stage", {"job": str(job),
-                        "out": str(root), "stage": stage}):
-                    return False
-            (root / "complete").touch()
-            return True
+            return execute_experiment(self)
         except Exception as exc:
             self.logger.log(f"ERROR: {exc}")
             return False
 
-    @st.fragment
     def results(self):
         import pandas as pd
+        from src.targeted_acquisition.results import render_ms2
         for root in sorted(Path(self.results_dir).glob("targeted-*"), reverse=True):
             if not (root / "complete").exists():
                 continue
-            with st.expander(root.name):
-                for path in sorted((root / "inclusion_list").rglob("*.tsv")):
-                    st.caption(path.name)
+            st.subheader("Experiment results")
+            for path in sorted((root / "inclusion_list").rglob("*.tsv")):
+                with st.expander(path.name):
                     st.dataframe(pd.read_csv(path, sep="\t"))
+            for path in sorted((root / "comparisons").glob("*/comparison_summary.json")):
+                with st.expander("Online IDA comparison"):
+                    st.json(json.loads(path.read_text()))
+            render_ms2(self, root)

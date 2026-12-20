@@ -97,7 +97,7 @@ def producer_command(*, project: str, environment: str, input_file: str,
         raise ValueError("Choose an existing MS1 .raw or .mzML file.")
     script = wsl_python(project, environment)
     script += (" -m tdp_instrument_simulator --input " +
-               shlex.quote(to_wsl_path(source.resolve())) +
+               shlex.quote(str(source.resolve()) if is_wsl() else to_wsl_path(source.resolve())) +
                " --output-dir " + shlex.quote(to_wsl_path(run_dir)) +
                " --cache-dir .cache/data")
     if replay_mode not in ("recorded-cv", "native-cycle"):
@@ -360,7 +360,8 @@ def execute(params: dict, workflow_dir: Path, logger) -> bool:
     source = Path(str(params.get("ms1-source") or "").strip()).resolve()
     exe = Path(str(params.get("simulator-executable") or "").strip()).resolve()
     method = Path(str(params.get("simulation-method") or "").strip()).resolve()
-    project = to_wsl_path(Path(__file__).resolve().parents[1] / "targeted_backend")
+    backend = Path(__file__).resolve().parents[1] / "targeted_backend"
+    project = str(backend) if is_wsl() else to_wsl_path(backend)
     env = str(params.get("wsl-environment") or "openms-experiments").strip()
     cv = str(params.get("faims-cv") or "").strip()
     limit = str(params.get("scan-limit") or "").strip()

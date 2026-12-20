@@ -147,8 +147,6 @@ class InstrumentAcquisition:
                     self.logger.log(f"'{name}.raw' is not in the newest sequence; starting FLASHIda anyway.")
                 log_dir = flashida.method_log_dir(method_path, exe.parent)
                 flashida.remember_log_folder(self.workflow_dir, log_dir)
-                if targeted is not None:
-                    flashida.remember_log_folder(Path(self.workflow_dir).parent / 'flashida', log_dir)
                 self.logger.log(
                     f"New raw file '{name}.raw': starting FLASHIda with the method of run "
                     f"'{run_name}' (logs in '{log_dir}')..."
