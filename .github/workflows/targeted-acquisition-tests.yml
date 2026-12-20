@@ -9,6 +9,8 @@ on:
       - 'src/python-tools/targeted_stage.py'
       - 'src/TargetedAcquisitionWorkflow.py'
       - 'tests/test_targeted*'
+      - 'electron/scripts/stage-targeted-runtime.py'
+      - '.github/workflows/build-desktop-app.yaml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,7 +1,6 @@
 """Local runtime checks for targeted acquisition; never contact the instrument."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
