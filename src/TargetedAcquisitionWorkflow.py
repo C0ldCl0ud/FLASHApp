@@ -194,6 +194,12 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             self.parameter_manager.write_parameters(stored)
             st.session_state.pop(self.parameter_manager.param_prefix+"targeted-ms2-request", None)
 
+    def _stop_local_workflow(self, *, queued=False) -> bool:
+        if queued:
+            return super()._stop_local_workflow(queued=True)
+        from src.targeted_acquisition.lifecycle import stop_acquisition_workflow
+        return stop_acquisition_workflow(self)
+
     def execution(self) -> bool:
         from src.targeted_acquisition.orchestrator import execute_experiment
         try:

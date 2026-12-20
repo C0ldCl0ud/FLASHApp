@@ -132,3 +132,13 @@ def test_simulator_child_uses_template_identity_marker(tmp_path):
         proc.terminate()
         proc.wait(timeout=10)
         assert not prune_exited_marker(marker)
+
+
+def test_scientific_exception_marks_launch_failed(tmp_path):
+    wf=workflow(tmp_path)
+    wf.executor.run_python.side_effect=RuntimeError("native failure")
+    with pytest.raises(RuntimeError,match="native failure"):
+        run_experiment(wf)
+    root=next(wf.results_dir.glob("targeted-*"))
+    assert not (root/"complete").exists()
+    assert json.loads((root/"launch.json").read_text())["state"]=="failed"

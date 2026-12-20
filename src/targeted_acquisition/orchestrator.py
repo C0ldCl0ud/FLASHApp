@@ -88,7 +88,12 @@ def execute_experiment(workflow):
     simulation.write_json(launch,{"state":"running","experiment_id":record["experiment_id"]})
     stages = ["prepare","deconvolve","consensus"] + (["statistics"] if plan["contrasts"] else []) + ["inclusion"]
     for stage in stages:
-        if not workflow.executor.run_python("targeted_stage",{"job":str(job),"out":str(root),"stage":stage}):
+        try:
+            ok = workflow.executor.run_python("targeted_stage",{"job":str(job),"out":str(root),"stage":stage})
+        except BaseException as exc:
+            simulation.write_json(launch,{"state":"failed","stage":stage,"experiment_id":record["experiment_id"],"error":str(exc)})
+            raise
+        if not ok:
             simulation.write_json(launch,{"state":"failed","stage":stage,"experiment_id":record["experiment_id"]})
             return False
     simulation.write_json(launch,{"state":"complete","experiment_id":record["experiment_id"]})

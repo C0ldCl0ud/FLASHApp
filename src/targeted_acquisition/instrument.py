@@ -9,6 +9,11 @@ class InstrumentAcquisition:
     poll_interval = 1.0
 
     def _acquire(self, params, runs, progress, managed, *, targeted=None) -> bool:
+        from src.instrument_ownership import instrument_ownership
+        with instrument_ownership():
+            return self._acquire_owned(params, runs, progress, managed, targeted=targeted)
+
+    def _acquire_owned(self, params, runs, progress, managed, *, targeted=None) -> bool:
         from src import flashida_folder, flashida_method
 
         folder = str(params.get('method-folder') or '').strip()

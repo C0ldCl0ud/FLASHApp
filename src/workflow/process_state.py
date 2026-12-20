@@ -225,3 +225,50 @@ def signal_owned_process(marker: Path, sig: int, *, prune_stale=True) -> bool:
         raise PermissionError(f"Cannot signal process {marker.name}: access denied") from error
     except OSError as error:
         raise PermissionError(f"Cannot verify or signal process {marker.name}: {error}") from error
+
+
+def stop_owned_process_tree(marker: Path, sig: int, *, prune_stale=True) -> bool:
+    """Stop a verified local worker and its observed descendants.
+
+    Register descendants before signalling the parent so an orphan retains
+    identity tracking. Suspend the parent while discovering descendants to
+    prevent it from launching another stage during cancellation. This is a
+    best-effort process tree operation, not a Windows Job Object.
+    """
+    try:
+        process, owned = _live_marker_process(marker, prune_stale=prune_stale)
+        if process is None:
+            return False
+        if not owned:
+            raise PermissionError(f"Cannot verify ownership of process {marker.name}")
+        process.suspend()
+        try:
+            children = process.children(recursive=True)
+            for child in children:
+                register_process_marker(marker.parent / str(child.pid), child.pid)
+            # Parent is stopped first so it cannot start a subsequent stage.
+            # Kill is required for a suspended process on POSIX.
+            process.kill()
+        except BaseException:
+            try:
+                process.resume()
+            except psutil.NoSuchProcess:
+                pass
+            raise
+        errors = []
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.AccessDenied as exc:
+                errors.append(str(exc))
+        if errors:
+            raise PermissionError("Some descendants could not be stopped: " + "; ".join(errors))
+        return True
+    except (psutil.NoSuchProcess, ProcessLookupError):
+        if prune_stale:
+            _remove_marker(marker)
+        return False
+    except psutil.AccessDenied as exc:
+        raise PermissionError(f"Cannot stop process tree {marker.name}: {exc}") from exc

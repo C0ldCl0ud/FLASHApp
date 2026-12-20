@@ -938,6 +938,17 @@ class IdaWorkflow(WorkflowManager):
         )
 
     def execution(self) -> bool:
+        from src.instrument_ownership import instrument_ownership
+        with instrument_ownership():
+            return self._execute_acquisition()
+
+    def _stop_local_workflow(self, *, queued=False) -> bool:
+        if queued:
+            return super()._stop_local_workflow(queued=True)
+        from src.targeted_acquisition.lifecycle import stop_acquisition_workflow
+        return stop_acquisition_workflow(self)
+
+    def _execute_acquisition(self) -> bool:
         from src import flashida_folder, flashida_method
 
         params = self.parameter_manager.get_parameters_from_json()
