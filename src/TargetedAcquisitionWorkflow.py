@@ -8,6 +8,7 @@ from src.workflow.ExperimentalDesign import load_design
 
 
 class TargetedAcquisitionWorkflow(WorkflowManager):
+    multi_run = True
     configure_page = Path("content/TargetedAcquisition/Configure.py")
     run_page = Path("content/TargetedAcquisition/Run.py")
     results_page = Path("content/TargetedAcquisition/Results.py")
@@ -29,14 +30,33 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
         for key, default, label in [
             ("min-mass-da", 0.0, "Minimum mass (Da)"),
             ("min-charge", 0, "Minimum charge"),
-            ("min-qscore", 0.8, "Minimum Qscore2D"),
-            ("top-fraction", 0.5, "Top abundance fraction"),
             ("rt-margin-seconds", 30.0, "RT margin (seconds)"),
-            ("q-threshold", 0.05, "Adjusted p-value threshold"),
             ("abs-log2fc-threshold", 0.58, "Absolute log2 fold-change threshold"),
         ]:
             self.ui.input_widget(key, default, label, min_value=0)
+        for key, default, label in [
+            ("min-qscore", .8, "Minimum median Qscore2D"),
+            ("top-fraction", .5, "Top abundance fraction"),
+            ("q-threshold", .05, "Adjusted p-value threshold"),
+            ("min-run-fraction", .25, "Minimum direct run fraction"),
+        ]:
+            self.ui.input_widget(key, default, label, min_value=0.0, max_value=1.0, step_size=.01)
         self.ui.input_widget("faims-mode", "auto", "FAIMS mode", widget_type="selectbox", options=["auto", "require"])
+        self.ui.input_widget("mbr-fdr", .01, "Native MBR FDR (-1 disables MBR)",
+                             min_value=-1.0, max_value=1.0, step_size=.01)
+        self.ui.input_widget("mbr-policy", "direct-only", "Statistical MBR policy", widget_type="selectbox",
+                             options=["direct-only", "include-mbr"])
+        self.ui.input_widget("consensus-threads", 1, "Consensus threads", min_value=1)
+        self.ui.input_widget("rt-filter-enabled", False, "Filter RT window")
+        self.ui.input_widget("rt-min-minutes", 5.0, "Minimum RT (minutes)", min_value=0.0)
+        self.ui.input_widget("rt-max-minutes", 30.0, "Maximum RT (minutes)", min_value=0.0)
+        for reason in ("quality", "diff-abundance", "conditional"):
+            self.ui.input_widget("priority-" + reason, 2, "Priority: " + reason, min_value=0)
+        with st.expander("Native executable paths"):
+            for key, default in [("fileconverter", "FileConverter"), ("filefilter", "FileFilter"),
+                                 ("ionmobilitybinning", "IonMobilityBinning"), ("peakpicker", "PeakPickerHiRes"),
+                                 ("flashdeconv", "FLASHDeconv"), ("consensus", "FLASHQuantConsensus")]:
+                self.ui.input_widget(key + "-executable", default, default + " executable", widget_type="text")
 
     def execution(self) -> bool:
         try:
@@ -44,8 +64,8 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
             if isinstance(selected, str):
                 selected = [selected]
             paths = [str(Path(p).resolve()) for p in self.file_manager.get_files(selected)]
-            if len(paths) < 2 or len({Path(p).name for p in paths}) != len(paths):
-                raise ValueError("Select at least two uniquely named acquisitions")
+            if not paths or len({Path(p).stem.casefold() for p in paths}) != len(paths):
+                raise ValueError("Select uniquely named acquisitions")
             design = load_design(self.workflow_dir, paths)
             runs = []
             seen = set()
@@ -66,7 +86,12 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
             job = root / "job.json"
             job.write_text(json.dumps(dict(experiment_id=root.name, plan=dict(runs=runs, contrasts=contrasts),
                 settings={k: self.params[k] for k in ("min-mass-da","min-charge","min-qscore","top-fraction",
-                    "rt-margin-seconds","q-threshold","abs-log2fc-threshold","faims-mode") if k in self.params},
+                    "rt-margin-seconds","q-threshold","abs-log2fc-threshold","faims-mode",
+                    "min-run-fraction","mbr-fdr","mbr-policy","consensus-threads",
+                    "rt-filter-enabled","rt-min-minutes","rt-max-minutes",
+                    "priority-quality","priority-diff-abundance","priority-conditional",
+                    "fileconverter-executable","filefilter-executable","ionmobilitybinning-executable",
+                    "peakpicker-executable","flashdeconv-executable","consensus-executable") if k in self.params},
                 cache_dir=str(Path(self.workflow_dir).resolve() / "tdp-cache"))), encoding="utf-8")
             stages = ["prepare", "deconvolve", "consensus"] + (["statistics"] if contrasts else []) + ["inclusion"]
             for stage in stages:
