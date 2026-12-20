@@ -25,7 +25,6 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
     @st.fragment
     def configure(self):
         self.ui.experimental_design("mzML-files", suggest=True)
-        self.ui.input_widget("tdp-checkout", "", "Path to migrated thesis checkout")
         self.ui.input_widget("tdp-contrasts", "", "Contrasts (one condition A,condition B per line)", widget_type="textarea")
         for key, default, label in [
             ("min-mass-da", 0.0, "Minimum mass (Da)"),
@@ -62,9 +61,6 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
                 if line.strip():
                     a, b = [v.strip() for v in line.split(",")]
                     contrasts.append(dict(contrast_id=f"contrast_{len(contrasts)+1}", condition_a=a, condition_b=b))
-            checkout = Path(self.params.get("tdp-checkout", "")).expanduser().resolve()
-            if not (checkout / "tdp_ms1_workflow.py").is_file():
-                raise ValueError("Configure the migrated thesis checkout")
             root = Path(self.results_dir).resolve() / ("targeted-" + uuid.uuid4().hex)
             root.mkdir(parents=True)
             job = root / "job.json"
@@ -72,10 +68,12 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
                 settings={k: self.params[k] for k in ("min-mass-da","min-charge","min-qscore","top-fraction",
                     "rt-margin-seconds","q-threshold","abs-log2fc-threshold","faims-mode") if k in self.params},
                 cache_dir=str(Path(self.workflow_dir).resolve() / "tdp-cache"))), encoding="utf-8")
-            for stage in ("prepare", "deconvolve", "consensus", "statistics", "inclusion"):
-                if not self.executor.run_python("targeted_stage", {"checkout": str(checkout), "job": str(job),
+            stages = ["prepare", "deconvolve", "consensus"] + (["statistics"] if contrasts else []) + ["inclusion"]
+            for stage in stages:
+                if not self.executor.run_python("targeted_stage", {"job": str(job),
                         "out": str(root), "stage": stage}):
                     return False
+            (root / "complete").touch()
             return True
         except Exception as exc:
             self.logger.log(f"ERROR: {exc}")
@@ -85,6 +83,8 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
     def results(self):
         import pandas as pd
         for root in sorted(Path(self.results_dir).glob("targeted-*"), reverse=True):
+            if not (root / "complete").exists():
+                continue
             with st.expander(root.name):
                 for path in sorted((root / "inclusion_list").rglob("*.tsv")):
                     st.caption(path.name)

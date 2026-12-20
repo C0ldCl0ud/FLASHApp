@@ -3,12 +3,12 @@ import json
 from pathlib import Path
 import sys
 
-DEFAULTS = [{"key": k, "value": ""} for k in ("checkout", "job", "out", "stage")]
+DEFAULTS = [{"key": k, "value": ""} for k in ("job", "out", "stage")]
 
 
 def main(params):
-    sys.path.insert(0, params["checkout"])
-    from tdp_ms1_workflow import effective_settings, input_rows, validate_contrasts, write_design
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "targeted_backend"))
+    from tdp_ms1_workflow import effective_settings, input_rows, validate_contrasts, write_design, fingerprint
     from tdp_logging import start_run_logging
     job = json.loads(Path(params["job"]).read_text())
     out = Path(params["out"])
@@ -20,6 +20,14 @@ def main(params):
     experiment, deconv, alignment = (out / n for n in ("experimental_design", "deconv", "alignment"))
     abundance = out / "differential_abundance" if contrasts else None
     stage = params["stage"]
+    snapshot = out / "input-fingerprints.json"
+    current = {str(r[0]): fingerprint(r[0]) for r in rows}
+    if stage == "prepare":
+        if any(not v["size"] for v in current.values()):
+            raise ValueError("Empty acquisition")
+        snapshot.write_text(json.dumps(current))
+    elif json.loads(snapshot.read_text()) != current:
+        raise RuntimeError("Acquisition changed during analysis")
     with start_run_logging(stage, cwd=out) as log:
         if stage == "prepare":
             from tdp_quick_inspect.processing import ensure_indexed_mzml
@@ -49,6 +57,8 @@ def main(params):
                     "conditional": s["priority-conditional"]}, flexible=True)
         else:
             raise ValueError(f"Unknown stage: {stage}")
+    if {str(r[0]): fingerprint(r[0]) for r in rows} != current:
+        raise RuntimeError("Acquisition changed during stage")
 
 
 if __name__ == "__main__":
