@@ -18,10 +18,12 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
         super().__init__("Targeted acquisition", st.session_state["workspace"])
 
     def analysis_section(self):
-        with self.ui.analysis_box():
-            self.ui.select_input_file("mzML-files", multiple=True, reactive=True,
-                upload=dict(name="Completed MS1 acquisitions", file_types=["raw", "mzML"]))
-            self.ui.analysis_summary("Generate CV-specific consensus and targeted MS2 inclusion lists.")
+        with st.container(border=True):
+            st.markdown("##### Your analysis")
+            self.ui.select_input_file("mzML-files", name="Completed MS1 acquisitions",
+                multiple=True, reactive=True,
+                upload=dict(file_types=["raw", "mzML"], suggest_folders=True))
+            st.caption("Generate CV-specific consensus and targeted MS2 inclusion lists.")
 
     @st.fragment
     def configure(self):
@@ -33,7 +35,8 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
             ("rt-margin-seconds", 30.0, "RT margin (seconds)"),
             ("abs-log2fc-threshold", 0.58, "Absolute log2 fold-change threshold"),
         ]:
-            self.ui.input_widget(key, default, label, min_value=0)
+            self.ui.input_widget(key, default, label, min_value=0 if isinstance(default, int) else 0.0,
+                                 step_size=1 if isinstance(default, int) else .01)
         for key, default, label in [
             ("min-qscore", .8, "Minimum median Qscore2D"),
             ("top-fraction", .5, "Top abundance fraction"),
@@ -47,9 +50,9 @@ class TargetedAcquisitionWorkflow(WorkflowManager):
         self.ui.input_widget("mbr-policy", "direct-only", "Statistical MBR policy", widget_type="selectbox",
                              options=["direct-only", "include-mbr"])
         self.ui.input_widget("consensus-threads", 1, "Consensus threads", min_value=1)
-        self.ui.input_widget("rt-filter-enabled", False, "Filter RT window")
-        self.ui.input_widget("rt-min-minutes", 5.0, "Minimum RT (minutes)", min_value=0.0)
-        self.ui.input_widget("rt-max-minutes", 30.0, "Maximum RT (minutes)", min_value=0.0)
+        self.ui.input_widget("rt-filter-enabled", False, "Filter RT window", widget_type="checkbox")
+        self.ui.input_widget("rt-min-minutes", 5.0, "Minimum RT (minutes)", min_value=0.0, step_size=.5)
+        self.ui.input_widget("rt-max-minutes", 30.0, "Maximum RT (minutes)", min_value=0.0, step_size=.5)
         for reason in ("quality", "diff-abundance", "conditional"):
             self.ui.input_widget("priority-" + reason, 2, "Priority: " + reason, min_value=0)
         with st.expander("Native executable paths"):
