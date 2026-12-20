@@ -10,8 +10,37 @@ from pathlib import Path
 import shutil
 import subprocess
 import uuid
+import tempfile
+from functools import lru_cache
+import importlib.util
 
 CONVERSION_FLAGS = ("-RawToMzML:no_peak_picking",)
+
+
+# Load the template's Streamlit-independent reader helpers by file location.
+# The standalone replay producer may run with only targeted_backend on sys.path.
+def _reader_helpers():
+    path = Path(__file__).resolve().parents[2] / "workflow" / "vendor_files.py"
+    spec = importlib.util.spec_from_file_location("_targeted_vendor_files", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=32)
+def reader_options(converter, size, mtime_ns):
+    """Probe the exact configured executable, not another FileConverter on PATH."""
+    helpers = _reader_helpers()
+    with tempfile.TemporaryDirectory() as tmp:
+        ini = Path(tmp) / "FileConverter.ini"
+        result = subprocess.run([converter, "-write_ini", str(ini)],
+                                capture_output=True, timeout=30)
+        if result.returncode or not ini.is_file():
+            raise RuntimeError("Cannot determine FileConverter RAW reader capabilities")
+        default = helpers.thermo_default_reader(ini)
+        if helpers.thermo_reader_available(ini):
+            return helpers.THERMO_READER, default
+        return default, default
 
 
 def ensure_indexed_mzml(
@@ -39,6 +68,13 @@ def ensure_indexed_mzml(
     converter_path = Path(converter).resolve()
     st = source.stat()
     cv_stat = converter_path.stat()
+    preferred, default = reader_options(str(converter_path), cv_stat.st_size, cv_stat.st_mtime_ns)
+    if preferred != "inprocess":
+        log.event("RAW_READER_WARNING", "Built-in Thermo reader unavailable; using FileConverter default",
+                  level=logging.WARNING, reader=preferred or "default")
+    # Match the template's reader preference. For scientific runs, fail rather
+    # than silently mix readers after a runtime failure on individual samples.
+    flags = (*CONVERSION_FLAGS, "-RawToMzML:reader", preferred) if preferred else CONVERSION_FLAGS
     provenance = {
         "source": str(source),
         "size": st.st_size,
@@ -46,7 +82,8 @@ def ensure_indexed_mzml(
         "converter": str(converter_path),
         "converter_size": cv_stat.st_size,
         "converter_mtime_ns": cv_stat.st_mtime_ns,
-        "flags": list(CONVERSION_FLAGS),
+        "flags": list(flags),
+        "reader": preferred or "default",
     }
     signature = hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()[:20]
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -62,9 +99,9 @@ def ensure_indexed_mzml(
 
     # An .mzML suffix is essential for OpenMS output-type detection.
     temporary = cache_dir / f".{source.stem}-{uuid.uuid4().hex}.mzML"
-    command = [str(converter_path), "-in", str(source), "-out", str(temporary), *CONVERSION_FLAGS]
+    command = [str(converter_path), "-in", str(source), "-out", str(temporary), *flags]
     log.event("CONVERSION_STARTED", "Converting Thermo RAW with original peak representation",
-              input=str(source), mzml=str(output), command=command)
+              input=str(source), mzml=str(output), reader=preferred or "default", command=command)
     try:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, errors="replace") as proc:
