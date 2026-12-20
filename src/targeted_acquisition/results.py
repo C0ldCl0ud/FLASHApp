@@ -1,16 +1,18 @@
-"""Review the prepared MS2 queue. Hardware launch remains explicitly gated."""
+"""Review and explicitly arm a sample-specific targeted MS2 queue."""
 import json
-from pathlib import Path
+import os
 import streamlit as st
 from . import ms2
 from .controller import STATE_FILE
+
 
 def render_ms2(workflow, root):
     st.subheader("Targeted MS2 preparation")
     record = json.loads((root / STATE_FILE).read_text())
     settings = json.loads((root / "ms2-settings.json").read_text())
     template = st.text_input("MS2 method template", value=settings["template"], key=str(root)+"-template")
-    if st.button("Prepare sample-specific inclusion lists", key=str(root)+"-prepare"):
+    busy = workflow.get_workflow_status()["running"]
+    if st.button("Prepare sample-specific inclusion lists", key=str(root)+"-prepare", disabled=busy):
         try:
             ctx = ms2.read_context(record, root)
             folder, manifest = ms2.make_bundle(ctx,settings["policy"],ms2.proposed_runs(ctx,settings["policy"]),template)
@@ -21,6 +23,41 @@ def render_ms2(workflow, root):
         if not (folder/ms2.BUNDLE_FILE).is_file():
             continue
         with st.expander("MS2 queue " + folder.name):
-            manifest = ms2.validate_bundle(folder)
+            try:
+                manifest = ms2.validate_bundle(folder)
+            except (ValueError,OSError,KeyError) as exc:
+                st.error(str(exc))
+                continue
             st.dataframe(manifest["runs"])
-            st.caption("Export these inclusion lists and methods for the instrument. Physical MS2 execution requires a validated Windows instrument workflow and an approved sequence.")
+            if (folder/"acquisition-result.json").is_file():
+                st.json(ms2.read_json(folder/"acquisition-result.json"))
+                continue
+            if record["source"] != "instrument" or os.name != "nt":
+                st.caption("Export-only on this acquisition mode or host.")
+                continue
+            key = str(folder)
+            st.caption("Save a fresh Xcalibur sequence containing exactly these RAW names. Arm before starting the sequence.")
+            exe = st.text_input("Instrument Flash.exe", value=settings["executable"], key=key+"-exe")
+            raw = st.text_input("MS2 RAW folder", value=settings["raw-files"], key=key+"-raw")
+            try:
+                request = ms2.preflight(folder, {"executable":exe,"raw-files":raw})
+            except (ValueError,OSError,KeyError) as exc:
+                st.info(str(exc))
+                continue
+            request["parent_run_id"] = workflow.run_id
+            approval = st.checkbox("I reviewed these methods, targets and the fresh instrument sequence.",
+                key=key+request["bundle_sha256"]+request["sequence_sha256"]+"-approve")
+            if st.button("Arm targeted MS2 acquisition", key=key+"-arm", disabled=busy or not approval):
+                from .phase2 import reviewed_request
+                try:
+                    reviewed_request(workflow.workflow_dir,request)
+                    # Use native parameter manager and run lifecycle, not an unmanaged thread.
+                    prefix = workflow.parameter_manager.param_prefix
+                    st.session_state[prefix+"targeted-ms2-request"] = request
+                    if not workflow.parameter_manager.save_parameters():
+                        raise ValueError("Could not save reviewed queue")
+                    workflow.start_workflow()
+                except (ValueError,OSError,KeyError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.switch_page(str(workflow.run_page))

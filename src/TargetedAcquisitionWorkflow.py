@@ -31,6 +31,11 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
                                     self.params.get("acquisition-mode", "simulation"))
 
     def analysis_section(self):
+        # A reviewed phase-II request is a one-shot launch, not a new MS1 configuration.
+        prefix = self.parameter_manager.param_prefix
+        if self.params.get("targeted-ms2-request"):
+            st.session_state[prefix + "targeted-ms2-request"] = None
+            self.parameter_manager.save_parameters()
         with st.container(border=True):
             st.markdown("##### 1 · Acquisition mode and samples")
             self.ui.input_widget("acquisition-mode", "simulation", "MS1 acquisition mode",
@@ -146,9 +151,29 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
             text("ms2-method", "Targeted MS2 method template JSON")
             st.caption("Prepare a reviewable queue after analysis. Real MS2 requires a fresh Xcalibur sequence and operator approval.")
 
+    def input_problems(self):
+        from src.targeted_acquisition.orchestrator import plan_from_workflow
+        from types import SimpleNamespace
+        params = self.parameter_manager.get_parameters_from_json()
+        if params.get('targeted-ms2-request'):
+            try:
+                from src.targeted_acquisition.phase2 import reviewed_request
+                reviewed_request(self.workflow_dir, params['targeted-ms2-request'])
+                return ''
+            except (ValueError, OSError, KeyError) as exc:
+                return str(exc)
+        try:
+            plan_from_workflow(SimpleNamespace(params=params, file_manager=self.file_manager))
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            return str(exc)
+        return ''
+
     def execution(self) -> bool:
         from src.targeted_acquisition.orchestrator import execute_experiment
         try:
+            if self.params.get('targeted-ms2-request'):
+                from src.targeted_acquisition.phase2 import execute_phase2
+                return execute_phase2(self, self.params['targeted-ms2-request'])
             return execute_experiment(self)
         except Exception as exc:
             self.logger.log(f"ERROR: {exc}")
@@ -157,6 +182,11 @@ class TargetedAcquisitionWorkflow(WorkflowManager, InstrumentAcquisition):
     def results(self):
         import pandas as pd
         from src.targeted_acquisition.results import render_ms2
+        phase2 = Path(self.results_dir) / "ms2-result.json"
+        if phase2.is_file():
+            st.subheader("Targeted MS2 acquisition")
+            st.json(json.loads(phase2.read_text()))
+            return
         for root in sorted(Path(self.results_dir).glob("targeted-*"), reverse=True):
             if not (root / "complete").exists():
                 continue

@@ -62,6 +62,8 @@ class InstrumentAcquisition:
                 continue
             run = dict(run, method=method)
             problems = flashida_method.check(run['method'])
+            if problems and managed:
+                raise ValueError(f'Invalid method for {name}: {problems}')
             if problems:
                 # Not a reason to stop: the user started despite the warning on
                 # the page (Run anyway), and FLASHIda checks the method itself.
@@ -143,6 +145,8 @@ class InstrumentAcquisition:
                     verify_run(targeted, run_name, method_path)
                     if run_name not in status['scheduled']:
                         raise ValueError(f'Targeted run {run_name} is not in the approved sequence')
+                elif managed and run_name not in status['scheduled']:
+                    raise ValueError(f'Managed run {run_name} is not in the Xcalibur sequence')
                 elif run_name not in status['scheduled']:
                     self.logger.log(f"'{name}.raw' is not in the newest sequence; starting FLASHIda anyway.")
                 log_dir = flashida.method_log_dir(method_path, exe.parent)

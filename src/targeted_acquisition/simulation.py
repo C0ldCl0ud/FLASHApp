@@ -498,7 +498,6 @@ def execute_batch(params: dict, workflow_dir: Path, logger) -> bool:
 
 
 def _execute_batch(params, workflow_dir, logger, plan, progress):
-    from src.targeted_acquisition.experiment import generate_design
     design_dir = Path(workflow_dir) / "experimental_design"
     design_dir.mkdir(parents=True, exist_ok=True)
     root = run_root(workflow_dir, params)
@@ -526,6 +525,7 @@ def _execute_batch(params, workflow_dir, logger, plan, progress):
             success = execute(per_run, workflow_dir, logger)
             created = [p for p in list_runs(workflow_dir, params) if p not in before
                        and read_run(p).get("experiment_id") == progress.record["experiment_id"]]
+            success = bool(success and len(created) == 1 and read_run(created[0]).get("all_source_ms1") is True)
             record["outcomes"].append({
                 "file_path": row["file_path"], "sample_id": row["sample_id"],
                 "condition": row["condition"],

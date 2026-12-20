@@ -44,8 +44,18 @@ def plan_from_workflow(workflow):
 
 def execute_experiment(workflow):
     from src.TargetedAcquisitionWorkflow import SCIENTIFIC_KEYS
+    import sys
+    import shutil
+    backend = str(Path(__file__).resolve().parents[1] / "targeted_backend")
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    from tdp_ms1_workflow import effective_settings
     mode, plan, queue = plan_from_workflow(workflow)
     p = dict(workflow.params)
+    settings = effective_settings(p)
+    for key, value in settings.items():
+        if key.endswith("-executable") and not shutil.which(value):
+            raise ValueError(f"Native executable unavailable: {key}: {value}")
     root = Path(workflow.results_dir).resolve() / ("targeted-" + uuid4().hex)
     root.mkdir(parents=True)
     controller = ExperimentController(root, mode, plan)
@@ -55,7 +65,6 @@ def execute_experiment(workflow):
         if not controller.execute(lambda progress: simulation._execute_batch(p,root,workflow.logger,plan,progress)):
             return False
     else:
-        from types import SimpleNamespace
         from .instrument import InstrumentAcquisition
         watcher = InstrumentAcquisition()
         watcher.workflow_dir, watcher.logger, watcher.executor = root, workflow.logger, workflow.executor
